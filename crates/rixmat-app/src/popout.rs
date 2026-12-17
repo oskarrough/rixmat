@@ -143,9 +143,15 @@ pub fn window(s: &AppState, key: &str, dark: bool) -> El {
         Target::Room(room_id) => s.snap.room_messages(room_id),
         Target::Thread { root, .. } => s.snap.thread_of(root),
     };
-    let feed = col().w_full().gap(10.0).padding(14.0).children(
-        messages.into_iter().map(|m| message_row(s, m, p.target.thread_root().is_some(), Some(key), t)),
-    );
+    let feed = col()
+        .w_full()
+        .gap(10.0)
+        .padding(14.0)
+        .selection_group(true)
+        .selection_copy(crate::menus::transcript)
+        .children(
+            messages.into_iter().map(|m| message_row(s, m, p.target.thread_root().is_some(), Some(key), t)),
+        );
 
     let send_key = key.to_owned();
     let submit_key = key.to_owned();
@@ -203,6 +209,7 @@ pub fn window(s: &AppState, key: &str, dark: bool) -> El {
         .child(hairline(t.card_border))
         .child(composer)
         .children(crate::reactions::popover(s, Some(key), t))
+        .children(crate::menus::overlay(s, Some(key), t))
 }
 
 #[cfg(test)]

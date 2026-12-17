@@ -89,14 +89,22 @@ fn thread_button(m: &Message, popout: bool, replies: usize, t: Colors) -> El {
             .child(icon(&THREAD, 15.0).color(t.accent))
             .child(text(label).font(type_::LABEL).color(t.accent))
     };
-    btn.on_press(move |s: &mut AppState, tx: &mut Tx| {
-        if popout {
-            s.pop_out(popout::Target::Thread { room_id: room_id.clone(), root: id.clone() }, tx);
-        } else {
-            s.dispatch(Action::OpenThread(Some(id.clone())));
-            tx.focus("thread-input", false);
-        }
-    })
+    btn.on_press(move |s: &mut AppState, tx: &mut Tx| reply_in_thread(s, &room_id, &id, popout, tx))
+}
+
+pub fn reply_in_thread(s: &mut AppState, room_id: &str, id: &str, popout: bool, tx: &mut Tx) {
+    if popout {
+        s.pop_out(popout::Target::Thread { room_id: room_id.to_owned(), root: id.to_owned() }, tx);
+    } else {
+        s.dispatch(Action::OpenThread(Some(id.to_owned())));
+        tx.focus("thread-input", false);
+    }
+}
+
+/// The bar's add-reaction button, which a picker opened from elsewhere anchors to.
+/// The thread panel's copy of a thread root needs a key of its own.
+pub fn add_key(m: &Message, in_thread: bool) -> String {
+    if in_thread { format!("add-reaction-thread-{}", m.id) } else { format!("add-reaction-{}", m.id) }
 }
 
 pub fn attach(card: El, s: &AppState, m: &Message, in_thread: bool, window: Option<&str>, t: Colors) -> El {
@@ -104,14 +112,15 @@ pub fn attach(card: El, s: &AppState, m: &Message, in_thread: bool, window: Opti
     // Distinct anchors for the two copies of a thread root in the main window.
     let suffix = if in_thread { format!("thread-{}", m.id) } else { m.id.clone() };
     let open = |key: &str| s.emoji.as_ref().is_some_and(|p| p.anchored_to(window, key));
-    let add = format!("add-reaction-{suffix}");
+    let add = add_key(m, in_thread);
     let pinned = open(&add);
     let mut bar = row()
         .key(format!("actions-{suffix}"))
         .role("toolbar")
         .label("Message actions")
         .focus_group()
-        .pin(None, Some(-10.0), Some(4.0), None)
+        .keeps_text_selection()
+        .pin(None, Some(2.0), Some(4.0), None)
         .group_opacity(if pinned { 1.0 } else { 0.0 }, 1.0)
         .padding(2.0)
         .items_center()

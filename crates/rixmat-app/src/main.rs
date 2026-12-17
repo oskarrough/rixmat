@@ -4,6 +4,7 @@ mod avatar;
 mod fake_gif;
 mod gif_picker;
 mod media;
+mod menus;
 mod notify;
 mod palette;
 mod popout;
@@ -80,6 +81,8 @@ struct AppState {
     inspected: Option<String>,
     gifs: GifPicker,
     emoji: Option<reactions::Picker>,
+    /// A context menu Rune asked this app to draw, and the window it belongs to.
+    menu: Option<(Option<String>, rune::PopupMenuRequest)>,
     /// A failure on this side of the backend, such as a GIF search.
     error: Option<String>,
     /// Lets background work reach the UI; `None` with fake data.
@@ -122,6 +125,7 @@ impl AppState {
             inspected: None,
             gifs: GifPicker::default(),
             emoji: None,
+            menu: None,
             error: None,
             handle: None,
             palette: palette::Palette::default(),
@@ -279,6 +283,7 @@ impl AppState {
         self.inspected = None;
         self.gifs = GifPicker::default();
         self.emoji = None;
+        self.menu = None;
         self.error = None;
         self.images.clear();
         self.notifier = notify::Notifier::default();
@@ -534,6 +539,7 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
                 t,
             ))
             .child(text(room.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate());
+        r = menus::room(r, &room.id);
         if room.unread > 0 {
             r = r.child(
                 el().px(6.0)
@@ -650,6 +656,9 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Option<&str>,
         .child(avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t))
         .child(
             text(sender_name.to_owned())
+                .key(format!("sender-{}", m.id))
+                .selectable(true)
+                .selection_color(t.accent.alpha(0.3))
                 .font(type_::LABEL)
                 .color(t.text)
                 .shrink()
@@ -663,6 +672,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Option<&str>,
     header = header
         .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary))
         .children(send_status(m, t));
+    let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
     let mut card = col()
         .key(format!("msg-{}", m.id))
         .w_full()
@@ -671,7 +681,8 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Option<&str>,
         .px(6.0)
         .radius(radius::SM)
         .child(header)
-        .child(media::body(s, m, t));
+        .child(menu.text(media::body(s, m, t)));
+    card = menu.row(card);
     if debug {
         let id = m.id.clone();
         card = card
@@ -721,7 +732,8 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
 fn timeline_pane(s: &AppState, t: Colors) -> El {
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
-    let mut feed = col().w_full().gap(10.0).padding(16.0);
+    let mut feed =
+        col().w_full().gap(10.0).padding(16.0).selection_group(true).selection_copy(menus::transcript);
     for m in s.snap.timeline_messages() {
         feed = feed.child(message_row(s, m, false, None, t));
     }
@@ -851,7 +863,8 @@ fn room_header(s: &AppState, title: String, t: Colors) -> El {
 /// The open thread: a 300-point column beside the room, or in the room's place when `beside`
 /// doesn't fit, with a Back button where Close was.
 fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
-    let mut feed = col().w_full().gap(10.0).padding(14.0);
+    let mut feed =
+        col().w_full().gap(10.0).padding(14.0).selection_group(true).selection_copy(menus::transcript);
     for m in s.snap.thread_messages() {
         feed = feed.child(message_row(s, m, true, None, t));
     }
@@ -965,6 +978,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(main)
         .children(gif_picker::popover(s, t))
         .children(reactions::popover(s, None, t))
+        .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))
         .children(settings::overlay(s, t))
 }
@@ -985,10 +999,14 @@ fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
     }
     s.react("m2".into(), "❤️");
+    // Narrow windows show an open thread in the room's place.
+    s.dispatch(Action::OpenThread(None));
+    // The newest message, the one a narrow window still shows.
+    let Some(id) = s.snap.timeline_messages().last().map(|m| m.id.clone()) else { return };
     if picker {
-        s.emoji = Some(reactions::Picker::new("m2", None, "add-reaction-m2"));
+        s.emoji = Some(reactions::Picker::new(&id, None, &format!("add-reaction-{id}")));
     } else {
-        rune::scene_hover("msg-m1");
+        rune::scene_hover(format!("msg-{id}"));
     }
 }
 
@@ -1064,12 +1082,16 @@ fn spec() -> AppSpec<AppState> {
 
 /// Fake data with `--fake`, and always for headless renders so they never touch the network
 /// or the session on disk.
+fn app() -> App<AppState> {
+    App::new(spec()).on_popup_menu(menus::on_popup_menu)
+}
+
 fn use_fake() -> bool {
     rune::is_headless() || rune::extra_args().iter().any(|a| a == "--fake")
 }
 
 fn main() {
-    let app = App::new(spec()).on_focus(|s, focused, _| s.focused = focused);
+    let app = app().on_focus(|s, focused, _| s.focused = focused);
     if use_fake() {
         return app.run();
     }
@@ -1254,7 +1276,7 @@ mod tests {
 
     /// A runtime with the app's own key hook, as the real window has.
     fn app_rt() -> Runtime<AppState> {
-        let mut rt = App::new(spec()).headless_runtime((1100.0, 720.0), Env::new(true, 2.0));
+        let mut rt = app().headless_runtime((1100.0, 720.0), Env::new(true, 2.0));
         rt.frame(0.0);
         rt
     }
@@ -1725,5 +1747,153 @@ mod tests {
         assert!(rt.find("open-thread-m1").is_some() && rt.find("status-m1").is_none());
         rt.state.react("~txn1".into(), "👍");
         assert!(rt.state.snap.messages.iter().all(|m| m.id != "~txn1" || m.reactions.is_empty()));
+
+        rt.set_on_popup_menu(Some(menus::on_popup_menu));
+        right_click_row(&mut rt, "msg-~txn1");
+        assert_eq!(menu_ids(&rt), ["copy-text"], "a local echo can only be copied");
+    }
+
+    fn rect_where(rt: &Runtime<AppState>, pick: impl Fn(&rune::ElementInfo) -> bool) -> [f32; 4] {
+        rt.elements().into_iter().find(|e| pick(e)).map(|e| e.rect).unwrap()
+    }
+
+    /// Right-clicks the row clear of its text and of the floating bar; the last row with
+    /// that key, so the thread panel's copy of a root once the thread is open.
+    fn right_click_row(rt: &mut Runtime<AppState>, key: &str) {
+        let [x, y, w, h] =
+            rt.elements().into_iter().rev().find(|e| e.key.as_deref() == Some(key)).unwrap().rect;
+        right_click(rt, (x + w - 4.0, y + h - 4.0));
+    }
+
+    fn text_at(rt: &Runtime<AppState>, starts: &str) -> [f32; 4] {
+        rect_where(rt, |e| e.text.as_deref().is_some_and(|t| t.starts_with(starts)))
+    }
+
+    fn right_click(rt: &mut Runtime<AppState>, (x, y): (f32, f32)) {
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    fn menu_ids(rt: &Runtime<AppState>) -> Vec<String> {
+        let (_, req) = rt.state.menu.as_ref().unwrap();
+        req.menu()
+            .entries()
+            .iter()
+            .filter_map(|e| match e {
+                rune::PopupEntry::Item(i) => Some(i.id().to_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pick(rt: &mut Runtime<AppState>, id: &str) {
+        rt.click(&format!("context-menu-item-{id}"));
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn right_click_a_message_for_its_menu() {
+        let mut rt = app_rt();
+        right_click_row(&mut rt, "msg-m1");
+        assert_eq!(menu_ids(&rt), ["copy-text", "copy-message-link", "reply-in-thread", "add-reaction"]);
+        pick(&mut rt, "copy-message-link");
+        assert!(rt.state.menu.is_none());
+        assert_eq!(
+            rt.take_copy_request().as_deref(),
+            Some(menus::permalink("r-general", Some("m1")).as_str())
+        );
+
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "copy-text");
+        let body = rt.state.snap.messages[0].body.clone();
+        assert_eq!(rt.take_copy_request().as_deref(), Some(body.as_str()));
+
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "add-reaction");
+        assert!(rt.find("emoji-picker").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE);
+
+        rt.state.toggle_debug();
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "view-source");
+        assert!(rt.find("raw-m1").is_some());
+
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "reply-in-thread");
+        assert_eq!(rt.state.snap.active_thread.as_deref(), Some("m1"));
+        right_click_row(&mut rt, "msg-m1");
+        assert!(!menu_ids(&rt).contains(&"reply-in-thread".to_owned()), "already in the thread");
+        assert!(rt.find("add-reaction-thread-m1").is_some());
+    }
+
+    #[test]
+    fn right_click_on_text_keeps_copy_and_on_a_link_only_the_link_menu() {
+        let mut rt = app_rt();
+        let [x, y, ..] = text_at(&rt, "Sliding Sync");
+        right_click(&mut rt, (x + 20.0, y + 6.0));
+        let ids = menu_ids(&rt);
+        assert_eq!(ids.first().map(String::as_str), Some("copy"), "{ids:?}");
+        assert!(ids.contains(&"copy-message-link".to_owned()), "{ids:?}");
+        pick(&mut rt, "copy-message-link");
+        assert_eq!(
+            rt.take_copy_request().as_deref(),
+            Some(menus::permalink("r-general", Some("m1")).as_str())
+        );
+
+        let link = rect_where(&rt, |e| e.key.as_deref() == Some("https://spec.matrix.org"));
+        // The link wraps, so aim at its first word at the end of the first line.
+        right_click(&mut rt, (link[0] + link[2] - 8.0, link[1] + 6.0));
+        let ids = menu_ids(&rt);
+        assert!(
+            ids.contains(&"open-link".to_owned()) && !ids.contains(&"copy-message-link".to_owned()),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn right_click_a_room_to_copy_its_link() {
+        let mut rt = app_rt();
+        let room = rt.find("room-r-design").unwrap();
+        right_click(&mut rt, room);
+        assert_eq!(menu_ids(&rt), ["pop-out", "copy-room-link"]);
+        pick(&mut rt, "copy-room-link");
+        assert_eq!(rt.take_copy_request().as_deref(), Some(menus::permalink("r-design", None).as_str()));
+    }
+
+    #[test]
+    fn a_drag_across_messages_copies_them_with_their_senders() {
+        let mut rt = app_rt();
+        let from = text_at(&rt, "Kumbel Nilsen");
+        let to = text_at(&rt, "Nice. Can we");
+        rt.pointer_down(from[0] + 1.0, from[1] + 4.0);
+        rt.pointer_move(to[0] + 30.0, to[1] + 4.0);
+        rt.pointer_up(to[0] + 30.0, to[1] + 4.0);
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Command('c'), Mods::CMD);
+        let copied = rt.take_copy_request().map(|c| c.to_string()).unwrap_or_default();
+        let first = &rt.state.snap.messages[0].body;
+        assert_eq!(copied, format!("Kumbel Nilsen\n{first}\n\nOskar\nNice."));
+
+        rt.click("quick-m2-👍");
+        press(&mut rt, Key::Command('c'), Mods::CMD);
+        let again = rt.take_copy_request().map(|c| c.to_string());
+        assert_eq!(again.as_deref(), Some(copied.as_str()), "reacting keeps the selection");
+    }
+
+    #[test]
+    fn bar_and_picker_stay_inside_a_small_window() {
+        let mut rt = app().headless_runtime((480.0, 400.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("close-thread");
+        let feed = rect(&rt, "timeline-pane").unwrap();
+        let bar = rect(&rt, "actions-m5").unwrap();
+        assert!(bar[0] >= feed[0] && bar[0] + bar[2] <= feed[0] + feed[2], "{bar:?} in {feed:?}");
+        rt.click("add-reaction-m5");
+        rt.frame(1.0 / 60.0);
+        let picker = rect(&rt, "emoji-picker").unwrap();
+        assert!(picker[1] >= 0.0 && picker[1] + picker[3] <= 400.0, "{picker:?}");
     }
 }

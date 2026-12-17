@@ -136,6 +136,7 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
             .role("dialog")
             .label("Add reaction")
             .w(CELL * COLS as f32 + 2.0 * PAD)
+            .min_h(0.0)
             .padding(PAD)
             .gap(PAD)
             .radius(radius::MD)
