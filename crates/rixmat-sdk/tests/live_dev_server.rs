@@ -410,6 +410,53 @@ fn room_details_members_leave_and_direct_messages() {
 
 #[test]
 #[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn pins_reach_other_members_even_outside_the_main_timeline() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let name = format!("pins-{}", std::process::id());
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: true, space_id: None });
+    let snap = alice.until("pin permission", |s| {
+        s.active_room_info().is_some_and(|r| r.name == name) && s.details.can_pin
+    });
+    let room_id = snap.active_room.unwrap();
+    alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+    bob.act(Action::AcceptInvite(room_id.clone()));
+    let snap =
+        bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id) && s.details.members.len() == 2);
+    assert!(!snap.details.can_pin);
+    bob.act(Action::SendMessage { room_id: room_id.clone(), body: "release".into(), thread_root: None });
+    let snap = alice.until("root", |s| find(s, "release").is_some());
+    let root = find(&snap, "release").unwrap().id.clone();
+    alice.act(Action::OpenThread(Some(root.clone())));
+    alice.act(Action::SendMessage {
+        room_id: room_id.clone(),
+        body: "ship Friday".into(),
+        thread_root: Some(root.clone()),
+    });
+    let snap = alice.until("thread reply", |s| find(s, "ship Friday").is_some_and(Message::acknowledged));
+    let reply = find(&snap, "ship Friday").unwrap().id.clone();
+    let pin = |id: &str, pinned| Action::PinMessage { room_id: room_id.clone(), event_id: id.into(), pinned };
+    alice.act(pin(&root, true));
+    alice.act(pin(&reply, true));
+    bob.until("both pins, including the hidden reply", |s| {
+        s.is_pinned(&room_id, &root)
+            && s.is_pinned(&room_id, &reply)
+            && s.pin_previews.iter().any(|m| {
+                m.id == reply
+                    && m.body == "ship Friday"
+                    && m.sender_name.starts_with("alice")
+                    && m.timestamp_ms.is_some()
+            })
+    });
+    alice.act(pin(&reply, false));
+    bob.until("only root remains", |s| s.details.pins.as_ref() == [root.as_str()]);
+    bob.sign_out();
+    alice.sign_out();
+}
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
 fn typing_and_read_receipts_round_trip() {
     let mut alice = User::sign_in("alice");
     let mut bob = User::sign_in("bob");

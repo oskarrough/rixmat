@@ -43,6 +43,13 @@ fn items(s: &AppState, m: &MessageMenu) -> PopupMenu {
         menu = menu.item(PopupItem::new("reply-in-thread", "Reply in thread"));
     }
     menu = menu.item(PopupItem::new("add-reaction", "Add reaction…"));
+    if s.snap.room_details(&m.room_id).is_some_and(|d| d.can_pin) {
+        if s.snap.is_pinned(&m.room_id, &m.id) {
+            menu = menu.item(PopupItem::new("unpin-message", "Unpin message"));
+        } else if message.is_some_and(reply_edit::can_reply) {
+            menu = menu.item(PopupItem::new("pin-message", "Pin message"));
+        }
+    }
     let edit = message.is_some_and(|msg| reply_edit::can_edit(s, msg));
     let delete = message.is_some_and(|msg| reply_edit::can_delete(s, msg));
     if edit || delete {
@@ -66,6 +73,11 @@ fn act(s: &mut AppState, m: &MessageMenu, id: &str, tx: &mut Tx) {
         "copy-image" => crate::viewer::copy(s, &m.id, tx),
         "copy-text" => tx.copy(m.body.clone()),
         "copy-message-link" => tx.copy(permalink(&m.room_id, Some(&m.id))),
+        "pin-message" | "unpin-message" => s.dispatch(rixmat_sdk::Action::PinMessage {
+            room_id: m.room_id.clone(),
+            event_id: m.id.clone(),
+            pinned: id == "pin-message",
+        }),
         "reply" => s.start_reply(&m.surface, &m.id, tx),
         "edit" => s.start_edit(&m.surface, &m.id, tx),
         "delete" => s.ask_delete(&m.surface, &m.id, tx),
@@ -215,7 +227,7 @@ mod tests {
         right_click_row(&mut rt, "msg-m1");
         assert_eq!(
             menu_ids(&rt),
-            ["copy-text", "copy-message-link", "reply", "reply-in-thread", "add-reaction"]
+            ["copy-text", "copy-message-link", "reply", "reply-in-thread", "add-reaction", "unpin-message"]
         );
         pick(&mut rt, "copy-message-link");
         assert!(rt.state.menu.is_none());

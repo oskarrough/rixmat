@@ -19,7 +19,7 @@ pub struct Member {
     pub can_remove: bool,
 }
 
-/// The active room only. Keep the roster cheap to share across timeline updates.
+/// One open room. Keep the roster cheap to share across timeline updates.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomDetails {
     pub topic: String,
@@ -27,10 +27,24 @@ pub struct RoomDetails {
     pub can_set_topic: bool,
     /// The user may notify everyone with `@room`.
     pub can_mention_room: bool,
+    pub can_pin: bool,
+    pub pins: Arc<[String]>,
     pub members: Arc<[Member]>,
 }
 
 impl Snapshot {
+    pub fn room_details(&self, room: &str) -> Option<&RoomDetails> {
+        if self.active_room.as_deref() == Some(room) {
+            Some(&self.details)
+        } else {
+            self.popout_details.get(room)
+        }
+    }
+
+    pub fn is_pinned(&self, room: &str, id: &str) -> bool {
+        self.room_details(room).is_some_and(|d| d.pins.iter().any(|pin| pin == id))
+    }
+
     pub(crate) fn neighbour(&self, id: &str) -> Option<String> {
         let rooms = self.visible_rooms();
         let i = rooms.iter().position(|r| r.id == id);
@@ -58,6 +72,7 @@ pub(super) fn empty_room() -> RoomDetails {
         can_rename: true,
         can_set_topic: true,
         can_mention_room: true,
+        can_pin: true,
         members: [sample("oskar", "Oskar", Role::Admin)].into(),
         ..Default::default()
     }
@@ -66,6 +81,7 @@ pub(super) fn empty_room() -> RoomDetails {
 pub(super) fn samples() -> HashMap<String, RoomDetails> {
     let me = sample("oskar", "Oskar", Role::Admin);
     let general = RoomDetails {
+        pins: ["m1".into(), "m8".into()].into(),
         topic: "Team news, release notes and Friday demos".into(),
         members: [
             me.clone(),

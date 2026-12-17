@@ -296,11 +296,15 @@ pub fn content(s: &AppState, m: &Message, surface: &str, body: El, t: Colors) ->
     out
 }
 
+pub(crate) fn jump_to_message(surface: &str, id: &str, tx: &mut Tx) {
+    tx.scroll_center_in(scroll_key(surface), format!("msg-{id}"));
+}
+
 /// The small quoted line above a reply; a press scrolls to the original when it's loaded.
 fn quote(m: &Message, r: &ReplyTo, surface: &str, t: Colors) -> El {
     let loading = r.sender_name.is_empty() && r.excerpt.is_empty();
-    let target = format!("msg-{}", r.event_id);
-    let scope = scroll_key(surface);
+    let id = r.event_id.clone();
+    let surface = surface.to_owned();
     row()
         .key(format!("quote-{}", m.id))
         .role("link")
@@ -310,7 +314,7 @@ fn quote(m: &Message, r: &ReplyTo, surface: &str, t: Colors) -> El {
         .min_w(0.0)
         .gap(6.0)
         .items_center()
-        .on_press(move |_: &mut AppState, tx: &mut Tx| tx.scroll_center_in(scope, target.clone()))
+        .on_press(move |_: &mut AppState, tx: &mut Tx| jump_to_message(&surface, &id, tx))
         .child(el().w(2.0).h(14.0).radius(1.0).fill(t.text_secondary.alpha(0.5)))
         .children(
             (!r.sender_name.is_empty())

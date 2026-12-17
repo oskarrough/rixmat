@@ -29,6 +29,7 @@ impl AppState {
         if self.snap.active_thread.is_some() {
             self.dispatch(Action::OpenThread(None));
         }
+        self.pins_open = false;
         self.members.open = true;
     }
 

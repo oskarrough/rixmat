@@ -31,6 +31,7 @@ pub(crate) fn message_row(
     let debug = s.debug_inspector;
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
     let sender_name = sender_name(m);
+    let pinned = s.snap.is_pinned(&m.room_id, &m.id);
     let mut header = row()
         .w_full()
         // Leave the name and time clear even while the bar floats over this row.
@@ -60,6 +61,7 @@ pub(crate) fn message_row(
     }
     header = header
         .child(text(media::clock(m)).font(t.label()).color(t.text_secondary))
+        .children((pinned && !grouped).then(|| super::pins::glyph(m, t)))
         .children(send_status(m, t));
     let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
     let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
@@ -101,6 +103,14 @@ pub(crate) fn message_row(
             t,
         ));
     if grouped {
+        if pinned {
+            card = card.child(super::pins::glyph(m, t).group_opacity(1.0, 0.0).pin(
+                Some(6.0 + (width - t.label().size) / 2.0),
+                Some(top + (line - t.label().size) / 2.0),
+                None,
+                None,
+            ));
+        }
         card = card.children(send_status(m, t));
     }
     card = menu.row(card);

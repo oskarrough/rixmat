@@ -38,6 +38,11 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("room", |s| s.dispatch(Action::OpenThread(None))),
     ("rooms", |s| s.nav_open = true),
+    ("pins", AppState::toggle_pins),
+    ("pins-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.toggle_pins();
+    }),
     ("members", AppState::open_members),
     ("members-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();

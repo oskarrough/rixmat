@@ -56,6 +56,12 @@ pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
     if let Some(room) = room {
         let room_id = room.id.clone();
         if !s.inviting || s.members.open {
+            if !details.pins.is_empty() {
+                let pins = format!("Pins {}", details.pins.len());
+                header = header.child(
+                    pill_btn("pins-open", &pins, s.pins_open, t).px(7.0).on_press(AppState::toggle_pins),
+                );
+            }
             let count = details.members.len();
             let label = if count == 0 { "Members".into() } else { format!("Members {count}") };
             header = header.child(pill_btn("members-open", &label, s.members.open, t).px(7.0).on_press(

@@ -26,6 +26,7 @@ pub(crate) struct AppState {
     /// In a narrow window, the room list shows in place of the room.
     pub(crate) nav_open: bool,
     pub(crate) members: Panel,
+    pub(crate) pins_open: bool,
     pub(crate) leave_menu: Option<String>,
     pub(crate) dm_id: TextEdit,
     pub(crate) new_name: TextEdit,
@@ -89,6 +90,7 @@ impl AppState {
             inviting: false,
             nav_open: false,
             members: Panel::default(),
+            pins_open: false,
             leave_menu: None,
             dm_id: TextEdit::default(),
             new_name: TextEdit::default(),
@@ -275,6 +277,7 @@ impl AppState {
         }
         if self.snap.active_room != room_before {
             self.members = Panel::default();
+            self.pins_open = false;
             self.leave_menu = None;
             self.close_invite();
             let typing_elsewhere =
@@ -315,6 +318,7 @@ impl AppState {
             edit.replace_text("");
         }
         self.members = Panel::default();
+        self.pins_open = false;
         self.leave_menu = None;
         self.dm_id = TextEdit::default();
         self.drafts.clear();
@@ -340,6 +344,7 @@ impl AppState {
     pub(crate) fn dispatch(&mut self, action: Action) {
         if matches!(action, Action::OpenThread(Some(_)) | Action::SelectRoom(_) | Action::StartDm(_)) {
             self.members = Panel::default();
+            self.pins_open = false;
         }
         self.backend.dispatch(action);
         self.refresh();

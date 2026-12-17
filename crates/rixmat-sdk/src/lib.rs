@@ -199,6 +199,9 @@ pub struct Snapshot {
     pub invites: Vec<Invite>,
     pub active_room: Option<String>,
     pub details: RoomDetails,
+    pub popout_details: HashMap<String, RoomDetails>,
+    /// Previews for pins outside the active room's main timeline.
+    pub pin_previews: Arc<[Message]>,
     pub messages: Vec<Message>,
     pub active_thread: Option<String>,
     /// The first message in the open room that came after the user last read it, as it stood
@@ -337,6 +340,11 @@ pub enum Action {
     CreateSpace {
         name: String,
     },
+    PinMessage {
+        room_id: String,
+        event_id: String,
+        pinned: bool,
+    },
     StartDm(String),
     LeaveRoom(String),
     RemoveMember {
@@ -395,6 +403,7 @@ impl std::fmt::Debug for Action {
             Self::SelectRoom { .. } => "SelectRoom",
             Self::OpenThread { .. } => "OpenThread",
             Self::Pin { .. } => "Pin",
+            Self::PinMessage { .. } => "PinMessage",
             Self::AcceptInvite { .. } => "AcceptInvite",
             Self::DeclineInvite { .. } => "DeclineInvite",
             Self::SendMessage { .. } => "SendMessage",
@@ -484,6 +493,8 @@ impl FakeBackend {
             }],
             active_room: Some("r-general".into()),
             details: RoomDetails::default(),
+            popout_details: HashMap::new(),
+            pin_previews: Arc::default(),
             messages: vec![
                 Message {
                     id: "m1".into(),
@@ -685,6 +696,7 @@ impl Backend for FakeBackend {
         let mut state = self.state.clone();
         if let Some(room) = &state.active_room {
             state.details = self.details.get(room).cloned().unwrap_or_else(rooms::empty_room);
+            state.popout_details.clone_from(&self.details);
         }
         if state.debug_inspector {
             for m in &mut state.messages {
@@ -727,6 +739,19 @@ impl Backend for FakeBackend {
             }
             // Fake rooms keep every message loaded anyway.
             Action::Pin { .. } => {}
+            Action::PinMessage { room_id, event_id, pinned } => {
+                let details = self.details.entry(room_id).or_insert_with(rooms::empty_room);
+                if details.can_pin {
+                    let mut pins = details.pins.to_vec();
+                    pins.retain(|id| id != &event_id);
+                    if pinned {
+                        pins.push(event_id);
+                    }
+                    details.pins = pins.into();
+                } else {
+                    self.state.last_error = Some("Cannot change pins in this room".into());
+                }
+            }
             Action::AcceptInvite(room_id) => {
                 if let Some(pos) = self.state.invites.iter().position(|i| i.room_id == room_id) {
                     let inv = self.state.invites.remove(pos);

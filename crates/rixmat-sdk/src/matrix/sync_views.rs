@@ -5,6 +5,7 @@
 //! copies. Dropping a [`Task`] ends it.
 
 mod details;
+mod pins;
 
 use super::media::MediaStore;
 use crate::{
@@ -139,7 +140,10 @@ pub(super) struct Views {
     debug: watch::Sender<bool>,
     rooms: Feed<RoomList>,
     spaces: Feed<SpaceGraph>,
-    details: Option<Feed<crate::RoomDetails>>,
+    room_list: Arc<RoomListService>,
+    details: HashMap<String, Feed<crate::RoomDetails>>,
+    previews: Option<Feed<Arc<[Message]>>>,
+    pin_writes: Arc<tokio::sync::Mutex<()>>,
     timeline: Option<Live>,
     thread: Option<Live>,
     _profile: Option<Task>,
@@ -161,14 +165,17 @@ impl Views {
         let (tx, rx) = mpsc::unbounded_channel();
         let changed = Arc::new(Notify::new());
         let mut views = Self {
-            rooms: Self::rooms_task(room_list, &changed, client.user_id().map(ToOwned::to_owned)),
+            rooms: Self::rooms_task(room_list.clone(), &changed, client.user_id().map(ToOwned::to_owned)),
             spaces: Self::spaces_task(client.clone(), &changed),
             client,
             tx,
             rx,
             changed,
             debug: watch::Sender::new(state.debug_inspector),
-            details: None,
+            room_list,
+            details: HashMap::new(),
+            previews: None,
+            pin_writes: Arc::default(),
             timeline: None,
             thread: None,
             _profile: None,
@@ -222,9 +229,6 @@ impl Views {
                         state.active_space = None;
                     }
                 }
-                if let Some(details) = self.details.as_mut().and_then(Feed::fresh) {
-                    state.details = details;
-                }
                 self.fill_space_ids(state);
                 self.merge(state);
                 self.report_failed_sends(state);
@@ -266,16 +270,21 @@ impl Views {
                 let key = (room_id, thread_root);
                 if !pinned {
                     self.pinned.remove(&key);
+                    self.follow_rooms(state).await;
                     self.merge(state);
                 } else if !self.pinned.contains_key(&key) {
                     match self.live(&key.0, key.1.clone()).await {
                         Ok(live) => {
                             self.pinned.insert(key, live);
+                            self.follow_rooms(state).await;
                             self.merge(state);
                         }
                         Err(e) => state.last_error = Some(format!("Cannot open popout: {e:#}")),
                     }
                 }
+            }
+            Action::PinMessage { room_id, event_id, pinned } => {
+                self.pin_message(room_id, event_id, pinned);
             }
             Action::AcceptInvite(room_id) => self.spawn(async move |client, tx| {
                 let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
@@ -470,8 +479,9 @@ impl Views {
         state.active_room = Some(room_id.clone());
         state.active_thread = None;
         self.thread = None;
+        self.previews = None;
         state.details = Default::default();
-        self.details = self.details_task(&room_id);
+        self.follow_rooms(state).await;
         self.open_timeline(&room_id, state).await;
         rixmat_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
     }
@@ -565,7 +575,7 @@ impl Views {
     }
 
     /// Every open timeline's latest messages, each once: the room, its thread, then popouts.
-    fn merge(&self, state: &mut Snapshot) {
+    fn merge(&mut self, state: &mut Snapshot) {
         let mut seen = std::collections::HashSet::new();
         let main = self.timeline.iter().filter(|live| state.active_room.as_ref() == Some(&live.room_id));
         let mut messages = Vec::new();
@@ -583,6 +593,7 @@ impl Views {
                 },
             );
         state.messages = messages;
+        self.merge_details(state);
         let mut typing = HashMap::new();
         for live in self.timeline.iter().chain(self.pinned.values()) {
             if let Some(feed) = &live.typing {

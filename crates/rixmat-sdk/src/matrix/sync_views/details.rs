@@ -9,10 +9,45 @@ use matrix_sdk::{
     },
     sync::{RoomUpdate, State},
 };
+use std::collections::HashSet;
 use tokio::sync::broadcast::error::RecvError;
 
 impl Views {
-    pub(super) fn details_task(&self, id: &str) -> Option<Feed<RoomDetails>> {
+    // Sliding sync only includes m.room.pinned_events for subscribed rooms.
+    pub(super) async fn follow_rooms(&mut self, state: &Snapshot) {
+        let open: HashSet<_> = state.active_room.iter().chain(self.pinned.keys().map(|(id, _)| id)).collect();
+        self.details.retain(|id, _| open.contains(id));
+        for id in &open {
+            if !self.details.contains_key(*id)
+                && let Some(feed) = self.details_task(id)
+            {
+                self.details.insert((*id).clone(), feed);
+            }
+        }
+        let ids: Vec<_> = open.into_iter().filter_map(|id| <&RoomId>::try_from(id.as_str()).ok()).collect();
+        self.room_list.set_room_subscriptions(&ids).await;
+    }
+
+    pub(super) fn merge_details(&mut self, state: &mut Snapshot) {
+        state.popout_details.clear();
+        let mut active = RoomDetails::default();
+        for (room, feed) in &self.details {
+            let details = feed.latest.borrow().clone();
+            if Some(room) == state.active_room.as_ref() {
+                active = details;
+            } else {
+                state.popout_details.insert(room.clone(), details);
+            }
+        }
+        if active.pins != state.details.pins {
+            self.previews = self.pin_previews(state, &active.pins);
+        }
+        state.pin_previews =
+            self.previews.as_ref().map(|feed| feed.latest.borrow().clone()).unwrap_or_default();
+        state.details = active;
+    }
+
+    fn details_task(&self, id: &str) -> Option<Feed<RoomDetails>> {
         let room = self.client.get_room(&RoomId::parse(id).ok()?)?;
         let mut changes = room.subscribe_to_updates();
         let (tx, latest) = Self::publisher(&self.changed, RoomDetails::default());
@@ -38,6 +73,7 @@ impl Views {
                                         "m.room.member"
                                             | "m.room.power_levels"
                                             | "m.room.topic"
+                                            | "m.room.pinned_events"
                                             | "m.room.redaction"
                                     )
                                 )
@@ -69,11 +105,10 @@ impl Views {
         if let Some(next) = next {
             self.select_room(next, state).await;
         } else {
-            self.details = None;
             self.timeline = None;
             self.thread = None;
-            state.details = RoomDetails::default();
             state.active_room = None;
+            self.follow_rooms(state).await;
             state.active_thread = None;
         }
     }
@@ -103,6 +138,8 @@ async fn details(room: &Room) -> matrix_sdk::Result<RoomDetails> {
         can_rename: me.is_some_and(|m| m.can_send_state(StateEventType::RoomName)),
         can_set_topic: me.is_some_and(|m| m.can_send_state(StateEventType::RoomTopic)),
         can_mention_room: me.is_some_and(|m| m.can_trigger_room_notification()),
+        can_pin: me.is_some_and(|m| m.can_send_state(StateEventType::RoomPinnedEvents)),
+        pins: room.pinned_event_ids().unwrap_or_default().into_iter().map(String::from).collect(),
         members: roster.into(),
     })
 }
