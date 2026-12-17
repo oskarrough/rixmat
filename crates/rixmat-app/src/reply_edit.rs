@@ -56,7 +56,6 @@ pub fn thread_surface(root: &str) -> String {
     format!("thread:{root}")
 }
 
-/// The surface a message row belongs to.
 pub fn surface(m: &Message, in_thread: bool, window: Option<&str>) -> String {
     match window {
         Some(window) => window.to_owned(),
@@ -65,7 +64,6 @@ pub fn surface(m: &Message, in_thread: bool, window: Option<&str>) -> String {
     }
 }
 
-/// The scroll view showing a surface's messages.
 fn scroll_key(surface: &str) -> &'static str {
     if surface.starts_with("room:") {
         "feed-scroll"

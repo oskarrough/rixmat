@@ -33,7 +33,6 @@ impl Images {
         Self { cache: ImageCache::new(waker), decoded: RefCell::default() }
     }
 
-    /// Forgets every decoded image, as when the account changes.
     pub fn clear(&self) {
         self.decoded.borrow_mut().clear();
     }
@@ -152,9 +151,8 @@ fn fit((w, h): (f32, f32)) -> (f32, f32) {
 
 type StyleKey = ([Color; 3], u8);
 
-/// Markdown in the active theme: rune-kit's kit derived from the same three colours the rest of
-/// the window uses, with the app's tighter body text. Cached for the last colours seen. Mention
-/// links draw as soft pills, accent-tinted when they mention `me`.
+/// Markdown styled from the theme's own colours, cached for the last colours seen. Mention links
+/// draw as pills, accent-tinted when they mention `me`.
 fn markdown(src: &str, me: &str, t: Colors) -> El {
     thread_local! {
         static STYLE: RefCell<Option<(StyleKey, Rc<MarkdownStyle>)>> = const { RefCell::new(None) };

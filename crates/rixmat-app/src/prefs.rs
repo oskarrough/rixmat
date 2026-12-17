@@ -1,6 +1,6 @@
-//! What the app remembers between runs: the active theme and whether to inspect raw events. Lives in
-//! `$XDG_DATA_HOME/rixmat/prefs.json` beside the session, and only for a live app: fake and
-//! headless runs never get a path, so they never read or write it.
+//! What the app remembers between runs: themes, text size and density, the typing, receipt and
+//! link-preview switches, and the Debug inspector. Lives in `$XDG_DATA_HOME/rixmat/prefs.json`
+//! beside the session; fake and headless runs never get a path, so they never touch it.
 
 use crate::theme::{self, Density, ThemeDoc};
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,8 @@ pub struct Prefs {
     pub link_previews_encrypted: Option<bool>,
 }
 
-/// Keep the existing JSON path; serde ignores the retired panel switches.
+/// Saved under its old key, `features`, so existing files still load; serde skips the retired
+/// panel switches in it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Inspection {

@@ -17,7 +17,6 @@ const WIDTH: f32 = 300.0;
 /// The pill id `@room` gets; no user ID starts with it and has no server.
 const ROOM: &str = "@room";
 
-/// Which message field a completion belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Field {
     Main,
@@ -68,7 +67,6 @@ pub struct Completer {
     pub hint: Option<(Field, String)>,
 }
 
-/// What opened the popover.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Trigger {
     Mention,

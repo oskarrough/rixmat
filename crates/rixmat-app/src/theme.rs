@@ -239,8 +239,6 @@ pub fn normalize(s: &str) -> Option<String> {
     parse_color(s).map(|c| c.hex()[..7].to_owned())
 }
 
-// ── Importing ────────────────────────────────────────────────────────────────────────────────────
-
 /// Reads whatever was pasted: our portable JSON, a Zed theme file, or an Omarchy `colors.toml`.
 pub fn import(text: &str) -> Result<ThemeDoc, String> {
     let trimmed = text.trim();
@@ -382,10 +380,8 @@ fn one_variant(
     Ok(if dark { doc(name, Some(v), None) } else { doc(name, None, Some(v)) })
 }
 
-// ── Resolving ────────────────────────────────────────────────────────────────────────────────────
-
-/// Every colour the UI paints, derived from one variant. Derefs to Rune's semantic [`Theme`], so
-/// `c.text`, `c.card` and the rest read as before.
+/// Every colour the UI paints, derived from one variant. Derefs to Rune's [`Theme`] for
+/// `c.text`, `c.card` and the rest.
 #[derive(Clone, Copy, Debug)]
 pub struct Colors {
     pub base: Theme,

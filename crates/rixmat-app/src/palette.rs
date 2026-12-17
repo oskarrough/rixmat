@@ -134,7 +134,6 @@ pub fn score(needle: &str, label: &str) -> Option<i32> {
     Some(200 - gaps.min(150) + shorter / 4)
 }
 
-/// Every candidate, before matching.
 pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
     let mut out = Vec::new();
     let space_name = |id: &str| snap.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone());

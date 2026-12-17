@@ -781,7 +781,6 @@ impl Views {
             let service = SpaceService::new(client.clone()).await;
             let mut changes = client.subscribe_to_all_room_updates();
             loop {
-                // Rebuilds the space graph before the ancestor lookups below.
                 let spaces = service
                     .top_level_joined_spaces()
                     .await

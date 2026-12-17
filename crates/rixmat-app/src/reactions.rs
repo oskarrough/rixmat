@@ -1,5 +1,5 @@
-//! Message actions live in the header on hover or keyboard focus. Only existing
-//! reactions and conversations take up any space below the body.
+//! Message actions float over the row's top edge on hover or keyboard focus, so only
+//! existing reactions and threads take up space below the body.
 
 pub(crate) mod emoji;
 mod picker;
@@ -108,7 +108,6 @@ pub fn add_key(m: &Message, in_thread: bool) -> String {
     if in_thread { format!("add-reaction-thread-{}", m.id) } else { format!("add-reaction-{}", m.id) }
 }
 
-/// The floating action bar's height: its buttons and padding.
 pub const BAR_H: f32 = 30.0;
 
 /// `bar_top` places the floating bar against the row's top edge.

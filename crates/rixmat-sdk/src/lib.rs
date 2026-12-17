@@ -186,7 +186,6 @@ pub struct Message {
     pub pending: bool,
     /// Why the send queue gave up on our own message; it never reached the room.
     pub failed: Option<String>,
-    /// Its sender replaced the text since sending it.
     pub edited: bool,
     pub reply_to: Option<ReplyTo>,
     /// It mentions the user, by name or `@room`, as their push rules decide.
@@ -336,7 +335,6 @@ pub enum Action {
         thread_root: Option<String>,
         in_reply_to: String,
     },
-    /// Replaces the text of one of our own messages.
     Edit {
         room_id: String,
         event_id: String,
@@ -411,7 +409,6 @@ pub enum Action {
 }
 
 impl Action {
-    /// Whether this action belongs to device verification rather than rooms.
     pub fn is_verification(&self) -> bool {
         matches!(
             self,

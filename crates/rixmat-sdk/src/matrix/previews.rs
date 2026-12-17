@@ -59,7 +59,6 @@ impl PreviewStore {
         let _ = self.requests.send(Request::Landed);
     }
 
-    /// Forgets everything, as on sign-out.
     pub(super) fn clear(&self) {
         self.found.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }

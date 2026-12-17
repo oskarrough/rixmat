@@ -1,5 +1,3 @@
-//! Helpers shared by the app's headless tests.
-
 pub(crate) use crate::state::AppState;
 pub(crate) use crate::view::view;
 pub(crate) use crate::{app, spec};

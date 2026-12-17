@@ -23,7 +23,7 @@ pub(crate) struct AppState {
     pub(crate) thread_drafts: HashMap<String, TextEdit>,
     pub(crate) recovery_key: TextEdit,
     pub(crate) invite: TextEdit,
-    /// The room header shows the invite field instead of its Invite button.
+    /// Room details shows the invite field instead of its Invite button.
     pub(crate) inviting: bool,
     /// In a narrow window, the room list shows in place of the room.
     pub(crate) nav_open: bool,
@@ -436,7 +436,6 @@ fn swap_draft(
     }
 }
 
-/// Who is signed in, if anyone.
 pub(crate) fn account(snap: &Snapshot) -> Option<&str> {
     (snap.auth == AuthState::SignedIn).then_some(snap.user_id.as_str())
 }

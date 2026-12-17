@@ -93,7 +93,6 @@ impl MediaStore {
         let _ = self.requests.send(Request::Landed);
     }
 
-    /// Forgets everything, as on sign-out.
     pub(super) fn clear(&self) {
         self.sources.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.files.lock().unwrap_or_else(PoisonError::into_inner).clear();

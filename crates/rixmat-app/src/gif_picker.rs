@@ -20,12 +20,10 @@ const LIMIT: usize = 24;
 const COLS: usize = 4;
 const TILE: (f32, f32) = (104.0, 78.0);
 const GAP: f32 = 6.0;
-/// Quiet time after the last keystroke before a search goes out.
 const DEBOUNCE: Duration = Duration::from_millis(250);
 /// The size of a fake pick, as sent; previews are smaller.
 const FAKE_SENT: (u16, u16) = (240, 160);
 
-/// Which composer the picker belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Composer {
     #[default]
@@ -107,7 +105,6 @@ impl GifPicker {
         !matches!(self.phase, Phase::Closed)
     }
 
-    /// Moves the selection, as the arrows do.
     pub fn select(&mut self, index: usize) {
         self.selected = index.min(self.results().len().saturating_sub(1));
     }
@@ -124,7 +121,6 @@ impl GifPicker {
         }
     }
 
-    /// Closes the picker and drops its previews.
     fn close(&mut self) {
         *self = Self { dismissed: self.dismissed.take(), ..Self::default() };
     }
