@@ -216,6 +216,12 @@ pub struct Colors {
     pub dark: bool,
 }
 
+impl Colors {
+    pub fn scrim(self) -> Color {
+        Color::BLACK.alpha(if self.dark { 0.45 } else { 0.2 })
+    }
+}
+
 impl std::ops::Deref for Colors {
     type Target = Theme;
     fn deref(&self) -> &Theme {

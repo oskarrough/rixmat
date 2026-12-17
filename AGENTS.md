@@ -1,6 +1,6 @@
 # RIXMAT
 
-- Design compass: Zed-neat, Slack-friendly, fast; small composable primitives, no fluff, no modals.
+- Design compass: Zed-neat, Slack-friendly, fast; small composable primitives, no fluff. Settings is the one full overlay; everything else stays inline.
 - Rune at the pinned rev: `on_submit` handlers take `(&mut S, &mut Tx)`, cross-axis centring is `items_center()`, and headless tests should drive the UI with `Runtime::click(key)`, since mutating `rt.state` directly doesn't rerun the view; look methods up in Rune's `docs/api-index.md` before guessing.
 - Keep the Matrix actor spawn non-generic inside rixmat-sdk (recursion_limit 256): a generic spawn compiled in tests but overflowed Rust’s default query depth when a separate binary called MatrixBackend::new.
 - `rune::is_headless()` and `rune::extra_args()` work before `run`; the app uses them to force `FakeBackend` for `--snap`/`--scene` and to read `--fake`, and bridges `MatrixBackend` through `App::new(spec).handle()` + `.init(..)`.
@@ -16,3 +16,4 @@
 - Live views publish through `Feed`s (a `watch` value per task plus one shared `Notify`), never a queue of full snapshots; build every timeline through `Views::live`. Local echoes carry `Message::pending`/`failed`; check `Message::acknowledged()` before anything needs a real event ID (threads, reactions).
 - Anything account-local in `AppState` (drafts, inputs, errors, decoded images, popouts) must be reset in `AppState::forget_account`, which runs on sign-out or account change. Background work that finishes later (GIF downloads, searches) captures its target and request ID up front and drops a stale answer.
 - Markdown styles come from `Kit::from_palette` on the resolved theme in `media::markdown`, so they follow theme changes.
+- In headless Rune tests, assert focus with `Runtime::presented_focus_key()` after a frame; `focused_key()` is only available to Rune’s own test harness.

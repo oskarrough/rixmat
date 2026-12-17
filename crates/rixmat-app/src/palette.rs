@@ -46,6 +46,7 @@ pub enum Cmd {
     Theme(String),
     UseTheme(ThemeDoc),
     CopyTheme,
+    Settings,
     SignOut,
     NewRoom,
 }
@@ -151,6 +152,12 @@ pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
     for space in &snap.spaces {
         out.push(item(Group::Spaces, space.name.clone(), "Space", Cmd::Space(space.id.clone())));
     }
+    out.push(item(
+        Group::Actions,
+        "Settings",
+        if cfg!(target_os = "macos") { "⌘," } else { "Ctrl ," },
+        Cmd::Settings,
+    ));
     let f = &snap.features;
     for (label, feature, on) in [
         ("Toggle Spaces", Feature::Spaces, f.spaces),
@@ -266,6 +273,7 @@ impl AppState {
             }
             Cmd::UseTheme(doc) => self.set_theme(doc),
             Cmd::CopyTheme => tx.copy(self.theme.to_json()),
+            Cmd::Settings => self.open_settings(),
             Cmd::SignOut => self.dispatch(Action::SignOut),
             Cmd::NewRoom => {
                 self.creating = true;
@@ -277,7 +285,7 @@ impl AppState {
 
 /// The global shortcut: Cmd-K on macOS, Ctrl-K elsewhere, toggles the palette.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !ev.is_command('k') || ev.mods.shift || s.snap.auth != rixmat_sdk::AuthState::SignedIn {
+    if !ev.is_command('k') {
         return false;
     }
     if s.palette.open {
@@ -404,7 +412,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
         col()
             .key("palette-scrim")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-            .fill(Color::BLACK.alpha(if c.dark { 0.45 } else { 0.2 }))
+            .fill(c.scrim())
             .items_center()
             .pt(72.0)
             .child(card),

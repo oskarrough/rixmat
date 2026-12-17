@@ -6,6 +6,7 @@ mod notify;
 mod palette;
 mod popout;
 mod prefs;
+mod settings;
 mod signin;
 mod theme;
 
@@ -43,6 +44,7 @@ struct AppState {
     /// Lets background work reach the UI; `None` with fake data.
     handle: Option<AppHandle<AppState>>,
     palette: palette::Palette,
+    settings: Option<settings::Section>,
     theme: ThemeDoc,
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
     prefs_path: Option<PathBuf>,
@@ -77,6 +79,7 @@ impl AppState {
             error: None,
             handle: None,
             palette: palette::Palette::default(),
+            settings: None,
             theme: ThemeDoc::default(),
             prefs_path: None,
             images: media::Images::default(),
@@ -193,6 +196,8 @@ impl AppState {
     /// Drops everything typed, opened or loaded for the account that just left,
     /// so none of it shows to the next one.
     fn forget_account(&mut self) {
+        self.settings = None;
+        self.close_palette();
         for edit in [
             &mut self.draft,
             &mut self.thread_draft,
@@ -301,14 +306,17 @@ fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors
         .focus_border(t.accent)
 }
 
-fn top_bar(s: &AppState, t: Colors) -> El {
-    let f = &s.snap.features;
-    let status = match &s.snap.verify {
+fn verification_status(s: &AppState) -> &'static str {
+    match &s.snap.verify {
         VerifyState::Verified => "Verified",
         VerifyState::ComparingEmojis(_) | VerifyState::Waiting => "Verifying",
         VerifyState::IncomingRequest { .. } => "Verification request",
         VerifyState::NeedsUnlock | VerifyState::Failed(_) => "Unverified",
-    };
+    }
+}
+
+fn top_bar(s: &AppState, t: Colors) -> El {
+    let status = verification_status(s);
     row()
         .key("top-bar")
         .w_full()
@@ -318,7 +326,13 @@ fn top_bar(s: &AppState, t: Colors) -> El {
         .center_y()
         .fill(t.card)
         .child(text("RIXMAT").font(type_::TITLE).color(t.text))
-        .child(text(format!("{} · {}", s.snap.user_id, status)).font(type_::LABEL).color(t.text_secondary))
+        .child(
+            text(format!("{} · {}", s.snap.user_id, status))
+                .shrink()
+                .truncate()
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
         .child(spacer())
         .child(
             pill_btn("palette-open", &format!("Search  {}", palette::shortcut_label()), false, t)
@@ -327,24 +341,7 @@ fn top_bar(s: &AppState, t: Colors) -> El {
                 .help("Jump to a room, person or action")
                 .on_press(|s: &mut AppState, tx: &mut Tx| s.open_palette(tx)),
         )
-        .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
-        .children(
-            [
-                ("feat-spaces", "Spaces", Feature::Spaces, f.spaces),
-                ("feat-invites", "Invites", Feature::Invites, f.invites),
-                ("feat-threads", "Threads", Feature::Threads, f.threads),
-                ("feat-verify", "Verify", Feature::VerifyBanner, f.verify_banner),
-                ("feat-debug", "Debug", Feature::DebugInspector, f.debug_inspector),
-            ]
-            .map(|(key, label, feature, on)| {
-                pill_btn(key, label, on, t).on_press(move |s: &mut AppState| s.toggle(feature))
-            }),
-        )
-        .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
-        .child(
-            pill_btn("sign-out", "Sign out", false, t)
-                .on_press(|s: &mut AppState| s.dispatch(Action::SignOut)),
-        )
+        .child(pill_btn("settings-open", "Settings", false, t).on_press(AppState::open_settings))
 }
 
 fn space_rail(s: &AppState, t: Colors) -> El {
@@ -968,21 +965,30 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
-        // Cmd-K from inside a field or any focused control; `AppSpec::on_key` covers no focus.
-        .on_key_preview(palette::on_key)
+        // Global shortcuts from inside a field or any focused control; `AppSpec::on_key` covers no focus.
+        .on_key_preview(on_key)
         .child(top_bar(s, t))
         .child(hairline(t.card_border))
         .child(main)
         .children(palette::overlay(s, t))
+        .children(settings::overlay(s, t, cx))
 }
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.snap.auth != AuthState::SignedIn || s.settings.is_some() || ev.mods.shift {
+        return false;
+    }
+    if ev.is_command(',') {
+        s.open_settings();
+        return true;
+    }
     palette::on_key(s, ev, tx)
 }
 
 fn spec() -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
+            ("settings", AppState::open_settings),
             ("palette", |s| {
                 s.palette.open = true;
                 s.palette.query.replace_text("a");
@@ -1087,16 +1093,20 @@ mod tests {
     }
 
     #[test]
-    fn top_bar_toggles_panels() {
+    fn settings_toggles_panels() {
         let mut rt = rt();
         assert!(rt.find("space-rail").is_some());
         assert!(rt.find("thread-pane").is_some());
         assert!(rt.find("verify-banner").is_some());
         assert!(rt.find("inv-r-rune").is_some());
 
+        rt.click("settings-open");
+        assert!(rt.find("settings").is_some());
         for key in ["feat-spaces", "feat-threads", "feat-verify", "feat-invites"] {
             rt.click(key);
         }
+        rt.click("settings-close");
+        assert!(rt.state.settings.is_none());
         rt.frame(1.0 / 60.0);
         assert!(rt.find("space-rail").is_none());
         assert!(rt.find("thread-pane").is_none());
@@ -1155,7 +1165,9 @@ mod tests {
         rt.state.invite();
         assert!(rt.state.invite.text.is_empty());
 
+        rt.click("settings-open");
         rt.click("feat-debug");
+        rt.click("settings-close");
         rt.frame(1.0 / 60.0);
         rt.click("msg-m1");
         rt.frame(1.0 / 60.0);
@@ -1193,7 +1205,8 @@ mod tests {
         let mut rt = rt();
         rt.state.error = Some("GIF search failed".into());
         // Direct state edits don't rerun the view; any click does.
-        rt.click("feat-debug");
+        rt.click("settings-open");
+        rt.click("settings-close");
         rt.frame(1.0 / 60.0);
         assert!(rt.find("error-bar").is_some());
         rt.click("dismiss-error");
@@ -1215,6 +1228,32 @@ mod tests {
 
     fn type_text(rt: &mut Runtime<AppState>, t: &str) {
         press(rt, Key::Text(t.into()), Mods::NONE);
+    }
+
+    #[test]
+    fn settings_shortcut_and_palette() {
+        let mut rt = app_rt();
+        press(&mut rt, Key::Command(','), Mods::CMD);
+        assert_eq!(rt.presented_focus_key(), Some("settings-features"));
+        rt.click("settings-appearance");
+        rt.click("theme-1");
+        assert_eq!(rt.state.theme.name, "Dusk");
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("settings").is_none());
+        assert_eq!(rt.presented_focus_key(), Some("settings-open"));
+
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        type_text(&mut rt, "!settings");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("palette").is_none());
+        assert!(rt.find("settings").is_some());
+        rt.set_viewport((600.0, 420.0), 2.0);
+        rt.frame(0.0);
+        assert_eq!(rt.find("settings"), Some((300.0, 210.0)));
+        rt.pointer_down(5.0, 5.0);
+        rt.pointer_up(5.0, 5.0);
+        rt.frame(0.0);
+        assert!(rt.find("settings").is_none());
     }
 
     #[test]
@@ -1303,10 +1342,17 @@ mod tests {
         assert!(again.error.is_none());
     }
 
+    fn sign_out(rt: &mut Runtime<AppState>) {
+        rt.click("settings-open");
+        rt.click("settings-account");
+        rt.click("sign-out");
+        assert!(rt.state.settings.is_none());
+    }
+
     #[test]
     fn sign_out_then_sign_in_with_browser_or_password() {
         let mut rt = rt();
-        rt.click("sign-out");
+        sign_out(&mut rt);
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.snap.auth, AuthState::SignedOut);
         assert!(rt.find("signin-card").is_some());
@@ -1316,7 +1362,7 @@ mod tests {
         rt.click("signin-browser");
         assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
 
-        rt.click("sign-out");
+        sign_out(&mut rt);
         rt.click("toggle-password");
         rt.frame(1.0 / 60.0);
         assert!(rt.find("signin-browser").is_none());
@@ -1337,7 +1383,7 @@ mod tests {
         rt.state.invite.replace_text("@bob:x");
         rt.state.error = Some("old failure".into());
         rt.state.search_gifs("cats");
-        rt.click("sign-out");
+        sign_out(&mut rt);
         let s = &rt.state;
         for edit in [&s.draft, &s.thread_draft, &s.recovery_key, &s.invite] {
             assert!(edit.text.is_empty());
