@@ -342,7 +342,7 @@ mod tests {
         right_click(&mut rt, room);
         assert_eq!(
             menu_ids(&rt),
-            ["room-favourite", "room-low-priority", "pop-out", "copy-room-link", "leave-room"]
+            ["room-favourite", "room-low-priority", "invite", "pop-out", "copy-room-link", "leave-room"]
         );
         pick(&mut rt, "copy-room-link");
         assert_eq!(rt.take_copy_request().as_deref(), Some(menus::permalink("r-design", None).as_str()));

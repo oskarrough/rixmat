@@ -3,26 +3,60 @@ use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::VerifyState;
 use rune::tok::radius;
-use rune::{Align, Cursor, El, TextEdit, el, row, text, text_input};
+use rune::{Align, Cursor, El, Icon, TextEdit, el, icon, row, text, text_input};
 
-pub(crate) fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
-    let accent = t.accent;
-    let bg = if active { accent.alpha(0.22) } else { t.control_off };
-    let fg = if active { accent } else { t.text_secondary };
-    el().key(key.to_owned())
+fn button(base: El, key: &str, label: &str, active: bool, t: Colors) -> El {
+    base.key(key.to_owned())
         .role("button")
         .label(label.to_owned())
         .focusable(true)
         .press_on_return()
         .cursor(Cursor::Pointer)
         .h(26.0)
-        .px(10.0)
-        .center()
         .radius(radius::SM)
-        .fill(bg)
+        .fill(if active { t.accent.alpha(0.22) } else { t.control_off })
         .hover_fill(t.hover)
         .press_fill(t.press)
-        .child(text(label.to_owned()).font(t.label()).color(fg))
+}
+
+fn ink(active: bool, t: Colors) -> rune::Color {
+    if active { t.accent } else { t.text_secondary }
+}
+
+pub(crate) fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
+    button(el(), key, label, active, t)
+        .px(10.0)
+        .center()
+        .child(text(label.to_owned()).font(t.label()).color(ink(active, t)))
+}
+
+/// A compact glyph button with an optional count; its label doubles as the tooltip.
+pub(crate) fn icon_btn(
+    key: &str,
+    glyph: &'static Icon,
+    count: Option<usize>,
+    label: &str,
+    active: bool,
+    t: Colors,
+) -> El {
+    let name = count.map_or_else(|| label.to_owned(), |n| format!("{label} {n}"));
+    button(row(), key, &name, active, t)
+        .px(7.0)
+        .gap(4.0)
+        .center_y()
+        .help(label.to_owned())
+        .child(icon(glyph, t.label().size + 2.0).color(ink(active, t)))
+        .children(count.map(|n| text(n.to_string()).font(t.label()).color(ink(active, t))))
+}
+
+/// Mutually exclusive `segment`s drawn as one control.
+pub(crate) fn segmented(segments: impl IntoIterator<Item = El>, t: Colors) -> El {
+    row().gap(2.0).padding(2.0).radius(radius::SM + 2.0).fill(t.control_off).children(segments)
+}
+
+pub(crate) fn segment(key: &str, label: &str, on: bool, t: Colors) -> El {
+    let segment = pill_btn(key, label, on, t).h(22.0).a11y_selected(on);
+    if on { segment } else { segment.fill(t.control_off.alpha(0.0)) }
 }
 
 pub(crate) fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors) -> El {

@@ -3,9 +3,10 @@
 
 use crate::state::AppState;
 use crate::theme::Colors;
-use crate::view::widgets::pill_btn;
+use crate::view::widgets::{icon_btn, segment, segmented};
 use rixmat_sdk::{Action, NotificationMode, Room};
-use rune::{El, Icon, PopupItem, PopupMenu, Tx, icon, row};
+use rune::{El, Icon, PopupItem, PopupMenu, Tx, icon, row, spacer, text};
+use rune_kit::glyphs;
 
 static MUTED: Icon = Icon {
     name: "rixmat-muted",
@@ -67,6 +68,7 @@ pub fn menu(s: &AppState, room_id: &str) -> PopupMenu {
         .separator()
         .submenu("Notifications", notifications)
         .separator()
+        .item(PopupItem::new("invite", "Invite…"))
         .item(PopupItem::new("pop-out", "Pop out"))
         .item(PopupItem::new("copy-room-link", "Copy room link"))
         .separator()
@@ -94,6 +96,14 @@ pub fn act(s: &mut AppState, room_id: &str, id: &str, tx: &mut Tx) {
         "room-notify-muted" => {
             s.dispatch(Action::SetRoomNotification { room_id: room_id.into(), mode: NotificationMode::Muted })
         }
+        "invite" => {
+            if s.snap.active_room.as_deref() != Some(room_id) {
+                s.open_room(room_id.to_owned());
+            }
+            s.open_members();
+            s.inviting = true;
+            tx.focus("invite-input", false);
+        }
         "pop-out" => s.pop_out(crate::popout::Target::Room(room_id.to_owned()), tx),
         "copy-room-link" => tx.copy(crate::menus::permalink(room_id, None)),
         "leave-room" => {
@@ -104,37 +114,43 @@ pub fn act(s: &mut AppState, room_id: &str, id: &str, tx: &mut Tx) {
     }
 }
 
-pub fn panel_controls(room: &Room, t: Colors) -> El {
-    let id = room.id.clone();
+/// The Room details star: on keeps the room at the top of the room list.
+pub fn favourite_toggle(room: &Room, t: Colors) -> El {
+    let room_id = room.id.clone();
     let favourite = !room.favourite;
-    let fav_id = id.clone();
-    let mut controls = row().w_full().gap(4.0).flex_wrap().center_y().child(
-        pill_btn(
-            "panel-favourite",
-            if room.favourite { "Favourited" } else { "Favourite" },
-            room.favourite,
-            t,
-        )
-        .help("Keep this room at the top of the room list")
-        .on_press(move |s: &mut AppState| {
-            s.dispatch(Action::SetRoomFavourite { room_id: fav_id.clone(), favourite });
-        }),
-    );
-    for (mode, key, label, help) in [
+    let (glyph, label) = if room.favourite {
+        (&glyphs::STAR_FILLED, "Remove from favourites")
+    } else {
+        (&glyphs::STAR, "Add to favourites")
+    };
+    icon_btn("panel-favourite", glyph, None, label, room.favourite, t).checked(room.favourite).on_press(
+        move |s: &mut AppState| {
+            s.dispatch(Action::SetRoomFavourite { room_id: room_id.clone(), favourite });
+        },
+    )
+}
+
+pub fn notifications(room: &Room, t: Colors) -> El {
+    let modes = [
         (NotificationMode::All, "all", "All", "All messages"),
         (NotificationMode::Mentions, "mentions", "Mentions", "Mentions only"),
         (NotificationMode::Muted, "muted", "Muted", "Muted"),
-    ] {
-        let id = id.clone();
-        controls = controls.child(
-            pill_btn(&format!("panel-mode-{key}"), label, room.notification_mode == mode, t)
-                .help(help)
-                .on_press(move |s: &mut AppState| {
-                    s.dispatch(Action::SetRoomNotification { room_id: id.clone(), mode });
-                }),
-        );
-    }
-    controls
+    ]
+    .map(|(mode, key, label, help)| {
+        let room_id = room.id.clone();
+        segment(&format!("panel-mode-{key}"), label, room.notification_mode == mode, t).help(help).on_press(
+            move |s: &mut AppState| {
+                s.dispatch(Action::SetRoomNotification { room_id: room_id.clone(), mode });
+            },
+        )
+    });
+    row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(text("Notifications").font(t.label()).color(t.text_secondary))
+        .child(spacer())
+        .child(segmented(modes, t))
 }
 
 #[cfg(test)]
@@ -148,7 +164,7 @@ mod tests {
         right_click_row(&mut rt, "room-r-general");
         assert_eq!(
             menu_ids(&rt),
-            ["room-favourite", "room-low-priority", "pop-out", "copy-room-link", "leave-room"]
+            ["room-favourite", "room-low-priority", "invite", "pop-out", "copy-room-link", "leave-room"]
         );
         let (_, req) = rt.state.menu.as_ref().unwrap();
         assert!(req.menu().find("room-notify-mentions").unwrap().is_checked());

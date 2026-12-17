@@ -6,7 +6,7 @@ use rixmat_sdk::{Action, Message, excerpt};
 use rune::tok::radius;
 use rune::{Cursor, El, Icon, ScrollSpec, Tx, col, hairline, icon, row, spacer, text};
 
-static PIN: Icon = Icon {
+pub(super) static PIN: Icon = Icon {
     name: "pin",
     view: 16.0,
     body: r#"<path d="M8 1l7 7-2 1-1-1-3 4v2L2 7h2l4-3-1-1zM5 10l1 1-5 4z" fill="currentColor"/>"#,

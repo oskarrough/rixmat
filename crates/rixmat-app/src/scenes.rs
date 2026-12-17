@@ -65,7 +65,7 @@ pub(crate) const SCENES: &[Scene] = &[
     ("shortcodes", |s| shortcode_scene(s, false)),
     ("shortcodes-paper", |s| shortcode_scene(s, true)),
     ("invite", |s| {
-        s.dispatch(Action::OpenThread(None));
+        s.open_members();
         s.inviting = true;
         s.invite.replace_text("@bob:localhost");
     }),

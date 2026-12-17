@@ -1,9 +1,21 @@
-use super::widgets::{field, pill_btn};
+use super::pins::PIN;
+use super::widgets::icon_btn;
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::{popout, theme::Colors};
-use rune::{Cursor, El, Tx, col, icon, row, spacer, text};
+use rune::{Cursor, El, Icon, col, icon, row, text};
 use rune_kit::glyphs;
+
+static PEOPLE: Icon = Icon {
+    name: "people",
+    view: 16.0,
+    body: r#"<path d="M6 8a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM1.5 13.5q0-4 4.5-4t4.5 4M10.5 3.2a2.5 2.5 0 0 1 0 4.6M12 9.8q2.5.8 2.5 3.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>"#,
+};
+static POPOUT: Icon = Icon {
+    name: "pop-out",
+    view: 16.0,
+    body: r#"<path d="M9 2.5h4.5V7M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
 
 pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
     let room = s.snap.active_room_info();
@@ -30,12 +42,14 @@ pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
                 .help("Encrypted"),
         );
     }
-    let mut title = col().min_w(0.0).shrink().child(name);
+    let mut title = col().min_w(0.0).grow(1.0).shrink().child(name);
     let details = &s.snap.details;
     if !details.topic.is_empty() {
+        let topic = details.topic.replace(['\r', '\n'], " ");
         title = title.child(
-            text(details.topic.replace(['\r', '\n'], " "))
+            text(topic.clone())
                 .key("header-topic")
+                .help_when_truncated(topic)
                 .font(t.label())
                 .color(t.text_secondary)
                 .truncate()
@@ -49,37 +63,37 @@ pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
         .min_h(46.0)
         .py(4.0)
         .px(12.0)
-        .gap(6.0)
+        .gap(4.0)
         .center_y()
-        .child(left.child(title))
-        .child(spacer());
+        .child(left.grow(1.0).child(title));
     if let Some(room) = room {
         let room_id = room.id.clone();
-        if !s.inviting || s.members.open {
-            if !details.pins.is_empty() {
-                let pins = format!("Pins {}", details.pins.len());
-                header = header.child(
-                    pill_btn("pins-open", &pins, s.pins_open, t).px(7.0).on_press(AppState::toggle_pins),
-                );
-            }
-            let count = details.members.len();
-            let label = if count == 0 { "Members".into() } else { format!("Members {count}") };
-            header = header.child(pill_btn("members-open", &label, s.members.open, t).px(7.0).on_press(
-                |s: &mut AppState| {
-                    if s.members.open {
-                        s.close_members();
-                    } else {
-                        s.open_members();
-                    }
-                },
-            ));
+        if !details.pins.is_empty() {
+            header = header.child(
+                icon_btn("pins-open", &PIN, Some(details.pins.len()), "Pinned messages", s.pins_open, t)
+                    .on_press(AppState::toggle_pins),
+            );
         }
-        if !s.members.open {
-            header = header.child(invite(s, t));
-        }
+        let count = details.members.len();
         header = header.child(
-            pill_btn("popout-room", "Pop out", false, t)
-                .px(7.0)
+            icon_btn(
+                "members-open",
+                &PEOPLE,
+                (count > 0).then_some(count),
+                "Room details",
+                s.members.open,
+                t,
+            )
+            .on_press(|s: &mut AppState| {
+                if s.members.open {
+                    s.close_members();
+                } else {
+                    s.open_members();
+                }
+            }),
+        );
+        header = header.child(
+            icon_btn("popout-room", &POPOUT, None, "Pop out", false, t)
                 .help("Open this room in its own window")
                 .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.pop_out(popout::Target::Room(room_id.clone()), tx)
@@ -87,64 +101,4 @@ pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
         );
     }
     header
-}
-
-pub(super) fn invite(s: &AppState, t: Colors) -> El {
-    if s.inviting {
-        field(&s.invite, "invite-input", "Invite", "@user:server".into(), t)
-            .w(200.0)
-            .min_w(120.0)
-            .shrink()
-            .h(28.0)
-            .on_edit(|s: &mut AppState| &mut s.invite)
-            .on_submit(|s: &mut AppState, _| s.invite())
-            .on_escape(|s: &mut AppState, tx: &mut Tx| {
-                s.close_invite();
-                tx.return_focus("invite-open", false);
-            })
-            .on_focus_change(|s: &mut AppState, focused: bool, _: &mut Tx| {
-                if !focused {
-                    s.close_invite();
-                }
-            })
-    } else {
-        pill_btn("invite-open", "Invite", false, t).px(7.0).help("Invite someone to this room").on_press(
-            |s: &mut AppState, tx: &mut Tx| {
-                s.inviting = true;
-                tx.focus("invite-input", false);
-            },
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::test_support::*;
-    use rune::{Key, Mods};
-
-    #[test]
-    fn invite_opens_from_the_button_and_closes_on_enter_escape_or_room_change() {
-        let mut rt = app_rt();
-        assert!(rt.find("invite-input").is_none());
-        rt.click("invite-open");
-        assert_eq!(rt.presented_focus_key(), Some("invite-input"));
-        assert!(rt.find("invite-open").is_none());
-        type_text(&mut rt, "@bob:localhost");
-        press(&mut rt, Key::Enter, Mods::NONE);
-        assert!(rt.find("invite-input").is_none() && rt.find("invite-open").is_some());
-        assert!(rt.state.invite.text.is_empty() && !rt.state.inviting);
-
-        rt.click("invite-open");
-        type_text(&mut rt, "@half");
-        press(&mut rt, Key::Escape, Mods::NONE);
-        assert!(rt.find("invite-input").is_none());
-        assert!(rt.state.invite.text.is_empty());
-        assert_eq!(rt.presented_focus_key(), Some("invite-open"));
-
-        rt.click("invite-open");
-        rt.state.open_room("r-design".into());
-        rt.click("settings-open");
-        rt.click("settings-close");
-        assert!(!rt.state.inviting && rt.find("invite-input").is_none());
-    }
 }

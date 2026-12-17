@@ -151,7 +151,7 @@ mod tests {
         assert!(composer[2] >= 300.0, "composer is {} wide", composer[2]);
         let feed = rect(&rt, "feed-scroll").unwrap();
         assert!(feed[2] >= 470.0, "timeline is {} wide", feed[2]);
-        for key in ["send-main", "invite-open", "popout-room", "settings-open", "nav-toggle"] {
+        for key in ["send-main", "pins-open", "members-open", "popout-room", "settings-open", "nav-toggle"] {
             let r = rect(&rt, key).unwrap();
             assert!(r[0] >= 0.0 && r[0] + r[2] <= 480.0, "{key} at {r:?} is clipped");
         }

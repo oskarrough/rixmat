@@ -1,9 +1,8 @@
-use super::room_header::invite;
-use super::widgets::{error_bar, field, pill_btn};
+use super::widgets::{error_bar, field, icon_btn, pill_btn};
 use crate::avatar::{self, Shape};
-use crate::room_prefs;
 use crate::state::AppState;
 use crate::theme::Colors;
+use crate::{reply_edit, room_prefs};
 use rixmat_sdk::{Action, Member, Role};
 use rune::tok::radius;
 use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
@@ -56,43 +55,42 @@ pub(super) fn pane(s: &AppState, beside: bool, t: Colors) -> El {
     pane = if beside { pane.w(super::THREAD_W) } else { pane.grow(1.0).shrink().children(error_bar(s, t)) };
     let close = pill_btn("members-close", if beside { "Close" } else { "← Back" }, false, t)
         .on_press(AppState::close_members);
-    let heading =
-        if beside { "Room details".to_owned() } else { format!("Members {}", s.snap.details.members.len()) };
-    let label = text(heading).font(t.title()).color(t.text);
-    let mut top = row().w_full().min_h(46.0).center_y().gap(8.0);
+    let label = text("Room details").font(t.title()).color(t.text);
+    let mut top = row().w_full().h(46.0).px(14.0).center_y().gap(8.0);
     top = if beside { top.child(label).child(spacer()).child(close) } else { top.child(close).child(label) };
-    let mut head = col().w_full().px(14.0).py(6.0).gap(6.0).child(top);
-    let Some(room) = s.snap.active_room_info() else {
-        pane = pane.child(head).child(hairline(t.card_border));
-        return pane;
-    };
-    head = head.child(room_prefs::panel_controls(room, t));
-    pane = pane.child(head).child(hairline(t.card_border));
+    pane = pane.child(top).child(hairline(t.card_border));
+    let Some(room) = s.snap.active_room_info() else { return pane };
     let details = &s.snap.details;
-    let mut info = col().w_full().gap(6.0).px(14.0).py(10.0).child(detail(
-        s,
-        Edit::Name,
-        &room.name,
-        details.can_rename,
-        t,
-    ));
+    let mut name = detail(s, Edit::Name, &room.name, details.can_rename, t);
+    if s.members.editing != Some(Edit::Name) || !details.can_rename {
+        name = name.child(room_prefs::favourite_toggle(room, t));
+    }
+    let mut info = col().w_full().gap(6.0).px(14.0).py(10.0).child(name);
     if details.can_set_topic || !details.topic.is_empty() {
         info = info.child(detail(s, Edit::Topic, &details.topic, details.can_set_topic, t));
     }
-    let mut controls = row().w_full().gap(6.0).flex_wrap().center_y().child(invite(s, t));
-    if !s.inviting {
-        controls = controls.child(spacer()).child(if s.members.leaving {
-            leave_confirm(&room.id, "panel", t)
-        } else {
-            pill_btn("leave-room", "Leave room", false, t)
-                .on_press(|s: &mut AppState| s.members.leaving = true)
-        });
-    }
-    info = info.child(controls).child(
-        field(&s.members.filter, "member-filter", "Filter members", "Filter by name or ID".into(), t)
-            .w_full()
-            .on_edit(|s: &mut AppState| &mut s.members.filter),
-    );
+    let members = row()
+        .w_full()
+        .min_h(30.0)
+        .gap(6.0)
+        .center_y()
+        .child(text(format!("Members {}", details.members.len())).font(t.section()).color(t.text_secondary))
+        .child(spacer())
+        .child(invite(s, t));
+    info = info
+        .child(room_prefs::notifications(room, t).mt(4.0))
+        .child(hairline(t.card_border).my(6.0))
+        .child(members)
+        .child(
+            field(&s.members.filter, "member-filter", "Filter members", "Filter by name or ID".into(), t)
+                .w_full()
+                .on_edit(|s: &mut AppState| &mut s.members.filter),
+        );
+    let leave = if s.members.leaving {
+        leave_confirm(&room.id, "panel", t)
+    } else {
+        pill_btn("leave-room", "Leave room", false, t).on_press(|s: &mut AppState| s.members.leaving = true)
+    };
     pane.child(
         col()
             .w_full()
@@ -102,6 +100,36 @@ pub(super) fn pane(s: &AppState, beside: bool, t: Colors) -> El {
             .child(info)
             .child(roster(s, t)),
     )
+    .child(hairline(t.card_border))
+    .child(row().w_full().px(14.0).py(8.0).center_y().child(leave))
+}
+
+fn invite(s: &AppState, t: Colors) -> El {
+    if s.inviting {
+        field(&s.invite, "invite-input", "Invite", "@user:server".into(), t)
+            .w(200.0)
+            .min_w(120.0)
+            .shrink()
+            .h(28.0)
+            .on_edit(|s: &mut AppState| &mut s.invite)
+            .on_submit(|s: &mut AppState, _| s.invite())
+            .on_escape(|s: &mut AppState, tx: &mut Tx| {
+                s.close_invite();
+                tx.return_focus("invite-open", false);
+            })
+            .on_focus_change(|s: &mut AppState, focused: bool, _: &mut Tx| {
+                if !focused {
+                    s.close_invite();
+                }
+            })
+    } else {
+        pill_btn("invite-open", "Invite", false, t).help("Invite someone to this room").on_press(
+            |s: &mut AppState, tx: &mut Tx| {
+                s.inviting = true;
+                tx.focus("invite-input", false);
+            },
+        )
+    }
 }
 
 fn detail(s: &AppState, edit: Edit, value: &str, allowed: bool, t: Colors) -> El {
@@ -130,13 +158,12 @@ fn detail(s: &AppState, edit: Edit, value: &str, allowed: bool, t: Colors) -> El
     if allowed {
         let value = value.to_owned();
         line = line.child(
-            pill_btn(key, "Edit", false, t).help(format!("Edit {}", label.to_lowercase())).on_press(
-                move |s: &mut AppState, tx: &mut Tx| {
+            icon_btn(key, &reply_edit::EDIT, None, &format!("Edit {}", label.to_lowercase()), false, t)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.members.editing = Some(edit);
                     s.members.value.replace_text(&value);
                     tx.focus("detail-input", false);
-                },
-            ),
+                }),
         );
     }
     line
@@ -286,6 +313,44 @@ mod tests {
         assert!(rt.find("member-message").is_some() && rt.find("member-remove").is_none());
         rt.click("member-message");
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-maya"));
+    }
+
+    #[test]
+    fn invite_opens_from_the_button_and_closes_on_enter_escape_or_room_change() {
+        let mut rt = app_rt();
+        rt.click("members-open");
+        assert!(rt.find("invite-input").is_none());
+        rt.click("invite-open");
+        assert_eq!(rt.presented_focus_key(), Some("invite-input"));
+        assert!(rt.find("invite-open").is_none());
+        type_text(&mut rt, "@bob:localhost");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("invite-input").is_none() && rt.find("invite-open").is_some());
+        assert!(rt.state.invite.text.is_empty() && !rt.state.inviting);
+
+        rt.click("invite-open");
+        type_text(&mut rt, "@half");
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("invite-input").is_none());
+        assert!(rt.state.invite.text.is_empty());
+        assert_eq!(rt.presented_focus_key(), Some("invite-open"));
+
+        rt.click("invite-open");
+        rt.state.open_room("r-design".into());
+        rt.click("settings-open");
+        rt.click("settings-close");
+        assert!(!rt.state.inviting && rt.find("invite-input").is_none());
+    }
+
+    #[test]
+    fn room_menu_invites_from_the_details_panel() {
+        let mut rt = app_rt();
+        right_click_row(&mut rt, "room-r-design");
+        pick(&mut rt, "invite");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-design"));
+        assert!(rt.find("members-pane").is_some());
+        assert_eq!(rt.presented_focus_key(), Some("invite-input"));
     }
 
     #[test]
