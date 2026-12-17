@@ -23,6 +23,10 @@ pub struct Prefs {
     pub density: Option<Density>,
     #[serde(default)]
     pub features: Option<Inspection>,
+    #[serde(default)]
+    pub typing_notices: Option<bool>,
+    #[serde(default)]
+    pub read_receipts: Option<bool>,
 }
 
 /// Keep the existing JSON path; serde ignores the retired panel switches.
@@ -39,6 +43,8 @@ impl Prefs {
         text_size: u8,
         density: Density,
         debug_inspector: bool,
+        typing_notices: bool,
+        read_receipts: bool,
     ) -> Self {
         Self {
             theme_name: Some(theme.name.clone()),
@@ -47,6 +53,8 @@ impl Prefs {
             text_size: Some(text_size),
             density: Some(density),
             features: Some(Inspection { debug_inspector }),
+            typing_notices: Some(typing_notices),
+            read_receipts: Some(read_receipts),
         }
     }
 
@@ -83,6 +91,14 @@ impl Prefs {
 
     pub fn density(&self) -> Density {
         self.density.unwrap_or_default()
+    }
+
+    pub fn typing_notices(&self) -> bool {
+        self.typing_notices.unwrap_or(true)
+    }
+
+    pub fn read_receipts(&self) -> bool {
+        self.read_receipts.unwrap_or(true)
     }
 }
 
@@ -132,7 +148,8 @@ mod tests {
             theme::import("background = '#202020'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
         let mut custom = custom;
         custom.name = "Mine".into();
-        let prefs = Prefs::new(&custom, &[custom.clone(), other.clone()], 16, Density::Compact, true);
+        let prefs =
+            Prefs::new(&custom, &[custom.clone(), other.clone()], 16, Density::Compact, true, false, false);
         save(&path, &prefs).unwrap();
 
         let back = load(&path).unwrap();
@@ -140,7 +157,10 @@ mod tests {
         assert_eq!(back.custom_themes(), vec![custom, other]);
         assert_eq!(back.text_size(), 16);
         assert_eq!(back.density(), Density::Compact);
-        assert!(back.features.unwrap().debug_inspector);
+        assert!(back.features.as_ref().unwrap().debug_inspector);
+        assert!(!back.typing_notices());
+        assert!(!back.read_receipts());
+        assert!(Prefs::default().typing_notices() && Prefs::default().read_receipts());
     }
 
     #[test]

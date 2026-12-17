@@ -369,6 +369,7 @@ impl AppState {
         };
         let mut caption = edit.text.clone();
         edit.replace_text("");
+        self.typing_stop();
         let surface = match draft {
             Draft::Room => reply_edit::room_surface(&key),
             Draft::Thread => reply_edit::thread_surface(&key),

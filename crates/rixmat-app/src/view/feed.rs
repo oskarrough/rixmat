@@ -149,7 +149,7 @@ fn transcript(names: HashMap<String, String>) -> impl Fn(&TextSelection) -> Opti
                 let body: Vec<&SelectedText> = texts
                     .iter()
                     .copied()
-                    .filter(|t| !t.key().is_some_and(|k| k.starts_with("sender-")))
+                    .filter(|t| !t.key().is_some_and(|k| k.starts_with("sender-") || k.starts_with("read-")))
                     .collect();
                 match id.and_then(|id| names.get(id)) {
                     Some(name) => format!("{name}\n{}", join(&body)),

@@ -121,6 +121,9 @@ pub(crate) fn message_row(
     // A one-line message under a header is shorter than the bar; it rises into the row above.
     let bar_top = if grouped { (top + line + bottom - reactions::BAR_H).min(2.0) } else { 2.0 };
     card = reactions::attach(card, s, m, in_thread, window, bar_top, t);
+    if let Some(receipts) = super::presence::read_receipts(s, m, t) {
+        card = card.child(receipts);
+    }
 
     if inspected {
         let raw = m.raw_json.clone().unwrap_or_else(|| "No raw event for this message yet.".into());
@@ -161,7 +164,11 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
     let input =
         composer_input(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t)
             .on_edit(|s: &mut AppState| &mut s.draft)
-            .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Main))
+            .on_input_change(|s: &mut AppState, tx: &mut Tx| {
+                s.gif_draft_changed(Composer::Main);
+                let room = s.snap.active_room.clone();
+                s.typing_changed(room, !s.draft.text.trim().is_empty(), tx);
+            })
             .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Main, ev, tx))
             .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                 let surface = s.snap.active_room.as_deref().map(reply_edit::room_surface).unwrap_or_default();
@@ -199,12 +206,20 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
 
     pane.child(
         col()
-            .key("feed-scroll")
+            .key("feed-wrap")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .scroll(ScrollSpec { stick_bottom: true })
-            .child(feed),
+            .child(
+                col()
+                    .key("feed-scroll")
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: true })
+                    .child(feed),
+            )
+            .children(super::presence::typing_line(s, s.snap.active_room.as_deref(), t)),
     )
     .child(hairline(t.card_border))
     .children(reply_edit::strip(s, &surface, "composer", t))

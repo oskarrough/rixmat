@@ -54,6 +54,9 @@ pub(crate) struct AppState {
     pub(crate) appearance: appearance::Form,
     /// Desired setting; the Matrix snapshot can lag a click or arrive after sign-in.
     pub(crate) debug_inspector: bool,
+    pub(crate) send_typing: bool,
+    pub(crate) send_read_receipts: bool,
+    pub(crate) presence: crate::presence::Presence,
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
     pub(crate) prefs_path: Option<PathBuf>,
     pub(crate) images: media::Images,
@@ -105,6 +108,9 @@ impl AppState {
             density: Density::Comfortable,
             appearance: appearance::Form::default(),
             debug_inspector: false,
+            send_typing: true,
+            send_read_receipts: true,
+            presence: crate::presence::Presence::default(),
             prefs_path: None,
             images: media::Images::default(),
             popouts: Vec::new(),
@@ -121,7 +127,9 @@ impl AppState {
                 self.theme = saved.theme();
                 self.text_size = saved.text_size();
                 self.density = saved.density();
-                self.debug_inspector = saved.features.is_some_and(|f| f.debug_inspector);
+                self.debug_inspector = saved.features.as_ref().is_some_and(|f| f.debug_inspector);
+                self.send_typing = saved.typing_notices();
+                self.send_read_receipts = saved.read_receipts();
                 self.restore_debug();
             }
             Err(e) => self.error = Some(e),
@@ -140,6 +148,8 @@ impl AppState {
             self.text_size,
             self.density,
             self.debug_inspector,
+            self.send_typing,
+            self.send_read_receipts,
         );
         if let Err(e) = prefs::save(path, &prefs) {
             self.error = Some(e);
@@ -263,6 +273,11 @@ impl AppState {
             self.members = Panel::default();
             self.leave_menu = None;
             self.close_invite();
+            let typing_elsewhere =
+                self.presence.typing_room().is_some_and(|r| Some(r) != self.snap.active_room.as_deref());
+            if typing_elsewhere {
+                self.typing_stop();
+            }
             swap_draft(&mut self.drafts, &mut self.draft, room_before, self.snap.active_room.as_ref());
             self.gif_draft_changed(Composer::Main);
         }
@@ -309,6 +324,7 @@ impl AppState {
         self.error = None;
         self.images.clear();
         self.notifier = notify::Notifier::default();
+        self.presence = crate::presence::Presence::default();
         self.popouts.drain(..).for_each(popout::Popout::close);
     }
 
@@ -340,6 +356,7 @@ impl AppState {
             return self.gif_submit(Composer::Main);
         }
         self.draft.replace_text("");
+        self.typing_stop();
         self.send_from(&reply_edit::room_surface(&room_id), room_id, body, None);
     }
 
@@ -418,6 +435,26 @@ mod tests {
         rt.click("sign-out");
         rt.click("signin-browser");
         assert!(rt.state.snap.debug_inspector);
+    }
+
+    #[test]
+    fn presence_switches_default_on_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rixmat/prefs.json");
+        let live = AppState::default().with_prefs(path.clone());
+        assert!(live.send_typing && live.send_read_receipts);
+        let mut rt = Runtime::new(live, view, (1100.0, 720.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("settings-open");
+        rt.click("settings-account");
+        rt.click("typing-notices");
+        rt.click("read-receipts");
+        assert!(!rt.state.send_typing && !rt.state.send_read_receipts);
+        let saved = prefs::load(&path).unwrap();
+        assert!(!saved.typing_notices() && !saved.read_receipts());
+
+        let again = AppState::default().with_prefs(path);
+        assert!(!again.send_typing && !again.send_read_receipts);
     }
 
     #[test]

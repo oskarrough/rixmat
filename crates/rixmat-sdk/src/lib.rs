@@ -87,6 +87,14 @@ pub struct Reaction {
     pub by_me: bool,
 }
 
+/// A room member as the UI shows them: who is typing, or who has read a message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Person {
+    pub user_id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MessageKind {
     #[default]
@@ -146,6 +154,8 @@ pub struct Message {
     pub thread_root: Option<String>,
     pub kind: MessageKind,
     pub reactions: Vec<Reaction>,
+    /// Other room members whose latest read receipt points at this message.
+    pub read_by: Vec<Person>,
     /// Replies the server reports for a thread root, loaded or not.
     pub thread_replies: u32,
     /// The event as received; only filled while `Snapshot::debug_inspector` is on.
@@ -189,6 +199,8 @@ pub struct Snapshot {
     /// The first message in the open room that came after the user last read it, as it stood
     /// when the room was opened; it stays put while the room is open.
     pub first_unread: Option<String>,
+    /// Who is typing in each room, by room ID.
+    pub typing: HashMap<String, Vec<Person>>,
     /// The last live action that failed, until `Action::DismissError`.
     pub last_error: Option<String>,
 }
@@ -301,6 +313,17 @@ pub enum Action {
         room_id: String,
         event_id: String,
     },
+    /// Tells the room whether we are typing; the UI sends true while editing and false when
+    /// sending, clearing or pausing.
+    SetTyping {
+        room_id: String,
+        typing: bool,
+    },
+    /// Marks the room read up to its newest event, privately when `private` is set.
+    MarkRead {
+        room_id: String,
+        private: bool,
+    },
     CreateRoom {
         name: String,
         encrypted: bool,
@@ -375,6 +398,8 @@ impl std::fmt::Debug for Action {
             Self::Reply { .. } => "Reply",
             Self::Edit { .. } => "Edit",
             Self::Redact { .. } => "Redact",
+            Self::SetTyping { .. } => "SetTyping",
+            Self::MarkRead { .. } => "MarkRead",
             Self::CreateRoom { .. } => "CreateRoom",
             Self::CreateSpace { .. } => "CreateSpace",
             Self::StartDm(_) => "StartDm",
@@ -525,6 +550,7 @@ impl FakeBackend {
             ],
             active_thread: Some("m2".into()),
             first_unread: Some("m8".into()),
+            typing: HashMap::new(),
             last_error: None,
         };
         let media = HashMap::from([
@@ -556,6 +582,10 @@ fn fake_msg(id: &str, sender: &str, name: &str, timestamp_ms: Option<u64>, body:
     }
 }
 
+fn fake_person(user_id: &str, name: &str, avatar: Option<&str>) -> Person {
+    Person { user_id: user_id.into(), name: name.into(), avatar: avatar.map(str::to_owned) }
+}
+
 fn now_ms() -> Option<u64> {
     SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| u64::try_from(d.as_millis()).ok())
 }
@@ -582,8 +612,8 @@ impl FakeBackend {
     fn open_room(&mut self, room_id: Option<String>) {
         let unread = room_id
             .as_ref()
-            .and_then(|id| self.state.rooms.iter_mut().find(|r| &r.id == id))
-            .map_or(0, |room| std::mem::take(&mut room.unread) as usize);
+            .and_then(|id| self.state.rooms.iter().find(|r| &r.id == id))
+            .map_or(0, |room| room.unread as usize);
         let main = room_id.as_deref().map(|id| self.state.room_messages(id)).unwrap_or_default();
         self.state.first_unread = main
             .len()
@@ -615,6 +645,17 @@ impl FakeBackend {
             if r.event_id == event_id {
                 r.excerpt.clone_from(&body);
             }
+        }
+    }
+
+    /// Who in the fake room reads what the user sends, so receipts show without a server.
+    fn fake_readers(&self, room_id: &str) -> Vec<Person> {
+        let maya = || fake_person("@maya:matrix.org", "Maya", Some("mxc://fake/avatar-maya"));
+        let room = self.state.rooms.iter().find(|r| r.id == room_id);
+        match room {
+            Some(room) if room.is_dm => vec![maya()],
+            Some(_) => vec![maya(), fake_person("@kumbel:matrix.org", "Kumbel Nilsen", None)],
+            None => Vec::new(),
         }
     }
 
@@ -697,6 +738,7 @@ impl Backend for FakeBackend {
                     return;
                 }
                 let id = self.next_id();
+                let read_by = self.fake_readers(&room_id);
                 self.state.messages.push(Message {
                     id,
                     room_id,
@@ -707,6 +749,7 @@ impl Backend for FakeBackend {
                     time: "now".into(),
                     timestamp_ms: now_ms(),
                     thread_root,
+                    read_by,
                     ..Default::default()
                 });
             }
@@ -732,6 +775,7 @@ impl Backend for FakeBackend {
                 };
                 let body = if body.trim().is_empty() { filename } else { body.trim().to_owned() };
                 let id = self.next_id();
+                let read_by = self.fake_readers(&room_id);
                 self.state.messages.push(Message {
                     id,
                     room_id,
@@ -744,8 +788,16 @@ impl Backend for FakeBackend {
                     thread_root,
                     kind,
                     reply_to,
+                    read_by,
                     ..Default::default()
                 });
+            }
+            Action::SetTyping { .. } => {}
+            Action::MarkRead { room_id, .. } => {
+                if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
+                    room.unread = 0;
+                    room.mentions = 0;
+                }
             }
             Action::ToggleReaction { event_id, key, .. } => {
                 let Some(m) = self.state.messages.iter_mut().find(|m| m.id == event_id) else {
@@ -1068,6 +1120,31 @@ mod tests {
         fake.dispatch(Action::StartEmojiVerify);
         fake.dispatch(Action::ConfirmEmojis);
         assert_eq!(fake.snapshot().verify, VerifyState::Verified);
+    }
+
+    #[test]
+    fn fake_sent_messages_get_receipts_and_mark_read_clears_unread() {
+        let mut fake = FakeBackend::new();
+        fake.dispatch(Action::SendMessage {
+            room_id: "r-general".into(),
+            body: "hello".into(),
+            thread_root: None,
+        });
+        let sent = fake.snapshot().messages.last().cloned().unwrap();
+        assert_eq!(sent.read_by.len(), 2);
+        assert!(sent.read_by.iter().all(|p| p.user_id != fake.snapshot().user_id));
+
+        fake.dispatch(Action::SendMessage {
+            room_id: "r-maya".into(),
+            body: "see you".into(),
+            thread_root: None,
+        });
+        let dm = fake.snapshot().messages.last().cloned().unwrap();
+        assert_eq!(dm.read_by.len(), 1, "a DM receipt reads as seen");
+        assert_eq!(fake.snapshot().rooms.iter().find(|r| r.id == "r-maya").unwrap().unread, 1);
+        fake.dispatch(Action::MarkRead { room_id: "r-maya".into(), private: false });
+        assert_eq!(fake.snapshot().rooms.iter().find(|r| r.id == "r-maya").unwrap().unread, 0);
+        fake.dispatch(Action::SetTyping { room_id: "r-general".into(), typing: true });
     }
 
     #[test]

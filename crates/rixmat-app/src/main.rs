@@ -12,6 +12,7 @@ mod notify;
 mod palette;
 mod popout;
 mod prefs;
+mod presence;
 mod reactions;
 mod reply_edit;
 mod scenes;
@@ -33,6 +34,7 @@ fn spec() -> AppSpec<AppState> {
     AppSpec {
         scenes: scenes::SCENES,
         on_key: Some(on_key),
+        poll: Some(presence::poll),
         setup: Some(|s, waker| s.images = media::Images::new(waker)),
         min_size: Some((480.0, 400.0)),
         ..AppSpec::new("RIXMAT", (1100.0, 720.0), AppState::default, view)

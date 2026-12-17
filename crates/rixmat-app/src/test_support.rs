@@ -3,8 +3,10 @@
 pub(crate) use crate::state::AppState;
 pub(crate) use crate::view::view;
 pub(crate) use crate::{app, spec};
+use rixmat_sdk::{Action, Backend, FakeBackend, Media, Snapshot};
 use rune::App;
 pub(crate) use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use std::sync::{Arc, Mutex};
 
 pub(crate) fn rt() -> Runtime<AppState> {
     let mut rt = Runtime::new(AppState::default(), view, (1100.0, 720.0), Env::new(true, 2.0));
@@ -86,4 +88,35 @@ pub(crate) fn menu_ids(rt: &Runtime<AppState>) -> Vec<String> {
 pub(crate) fn pick(rt: &mut Runtime<AppState>, id: &str) {
     rt.click(&format!("context-menu-item-{id}"));
     rt.frame(1.0 / 60.0);
+}
+
+/// A fake backend that records every action it is sent, so tests can see what the UI asked for.
+pub(crate) struct Recording {
+    inner: FakeBackend,
+    pub(crate) actions: Arc<Mutex<Vec<Action>>>,
+}
+
+impl Backend for Recording {
+    fn snapshot(&self) -> Snapshot {
+        self.inner.snapshot()
+    }
+    fn dispatch(&mut self, action: Action) {
+        self.actions.lock().map(|mut log| log.push(action.clone())).ok();
+        self.inner.dispatch(action);
+    }
+    fn can_dispatch(&self, count: usize) -> bool {
+        self.inner.can_dispatch(count)
+    }
+    fn media(&self, mxc_url: &str) -> Media {
+        self.inner.media(mxc_url)
+    }
+}
+
+/// The app's own runtime (with its poll hook) over a recording fake backend.
+pub(crate) fn recording_rt() -> (Runtime<AppState>, Arc<Mutex<Vec<Action>>>) {
+    let actions = Arc::new(Mutex::new(Vec::new()));
+    let state = AppState::new(Box::new(Recording { inner: FakeBackend::new(), actions: actions.clone() }));
+    let mut rt = App::new(spec()).with_state(state).headless_runtime((1100.0, 720.0), Env::new(true, 2.0));
+    rt.frame(0.0);
+    (rt, actions)
 }

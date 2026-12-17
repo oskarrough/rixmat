@@ -1,7 +1,7 @@
 use crate::gif_picker::Composer;
 use crate::state::AppState;
 use crate::{reactions, reply_edit, settings, theme};
-use rixmat_sdk::{Action, AuthState};
+use rixmat_sdk::{Action, AuthState, Person};
 
 /// A `--scene` name and how it sets the app up.
 type Scene = (&'static str, fn(&mut AppState));
@@ -44,6 +44,8 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("feed", |s| feed_scene(s, false)),
     ("feed-paper", |s| feed_scene(s, true)),
+    ("typing", |s| typing_scene(s, false)),
+    ("typing-paper", |s| typing_scene(s, true)),
     ("invite", |s| {
         s.dispatch(Action::OpenThread(None));
         s.inviting = true;
@@ -111,6 +113,39 @@ pub(crate) const SCENES: &[Scene] = &[
         };
     }),
 ];
+
+/// The room with two people typing above the composer and read receipts under the messages.
+fn typing_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.dispatch(Action::OpenThread(None));
+    let Some(room) = s.snap.active_room.clone() else { return };
+    if let Some(msg) = s.snap.messages.iter_mut().rev().find(|m| m.room_id == room && m.thread_root.is_none())
+    {
+        msg.read_by = vec![
+            Person {
+                user_id: "@maya:matrix.org".into(),
+                name: "Maya".into(),
+                avatar: Some("mxc://fake/avatar-maya".into()),
+            },
+            Person { user_id: "@kumbel:matrix.org".into(), name: "Kumbel Nilsen".into(), avatar: None },
+            Person { user_id: "@jo:matrix.org".into(), name: "Jo".into(), avatar: None },
+            Person { user_id: "@sam:matrix.org".into(), name: "Sam".into(), avatar: None },
+        ];
+    }
+    s.snap.typing.insert(
+        room,
+        vec![
+            Person {
+                user_id: "@maya:matrix.org".into(),
+                name: "Maya".into(),
+                avatar: Some("mxc://fake/avatar-maya".into()),
+            },
+            Person { user_id: "@alex:matrix.org".into(), name: "Alex Rivera".into(), avatar: None },
+        ],
+    );
+}
 
 /// The room with its thread closed, hovering a message drawn under an earlier one's header.
 fn feed_scene(s: &mut AppState, paper: bool) {

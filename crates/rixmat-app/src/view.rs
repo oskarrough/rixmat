@@ -1,6 +1,7 @@
 pub(crate) mod composer;
 pub(crate) mod feed;
 pub(crate) mod members;
+pub(crate) mod presence;
 pub(crate) mod room_header;
 pub(crate) mod sidebar;
 pub(crate) mod thread;

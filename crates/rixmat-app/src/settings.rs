@@ -66,10 +66,7 @@ fn choice(key: &str, label: &str, selected: bool, t: Colors) -> El {
     if selected { button.fill(t.accent.alpha(0.18)) } else { button }
 }
 
-fn advanced(s: &AppState, t: Colors) -> El {
-    let label = "Debug inspector";
-    let detail = "Show performance stats and click any message to see its raw event.";
-    let on = s.debug_inspector;
+fn toggle_row(key: &str, label: &str, detail: &str, on: bool, t: Colors) -> El {
     let switch =
         row().w(36.0).h(20.0).center_y().radius(10.0).fill(if on { t.accent } else { t.control_off }).child(
             el().w(14.0).h(14.0).radius(7.0).ml(if on { 19.0 } else { 3.0 }).fill(if on {
@@ -82,14 +79,20 @@ fn advanced(s: &AppState, t: Colors) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(text(label).font(t.body()).color(t.text).w_full().wrap())
-        .child(text(detail).font(t.label()).color(t.text_secondary).w_full().wrap());
-    control("debug-inspector", label, t)
-        .role("switch")
-        .checked(on)
-        .on_press(AppState::toggle_debug)
-        .child(copy)
-        .child(switch)
+        .child(text(label.to_owned()).font(t.body()).color(t.text).w_full().wrap())
+        .child(text(detail.to_owned()).font(t.label()).color(t.text_secondary).w_full().wrap());
+    control(key, label, t).role("switch").checked(on).child(copy).child(switch)
+}
+
+fn advanced(s: &AppState, t: Colors) -> El {
+    toggle_row(
+        "debug-inspector",
+        "Debug inspector",
+        "Show performance stats and click any message to see its raw event.",
+        s.debug_inspector,
+        t,
+    )
+    .on_press(AppState::toggle_debug)
 }
 
 fn verification_status(s: &AppState) -> &'static str {
@@ -229,6 +232,33 @@ fn account(s: &AppState, t: Colors) -> El {
         )
         .child(text(verification_status(s)).font(t.label()).color(t.text_secondary))
         .children(verification(s, t))
+        .child(hairline(t.separator))
+        .child(
+            col()
+                .key("presence-settings")
+                .w_full()
+                .gap(4.0)
+                .child(
+                    toggle_row(
+                        "typing-notices",
+                        "Send typing notices",
+                        "Let people in a room see when you're typing.",
+                        s.send_typing,
+                        t,
+                    )
+                    .on_press(AppState::toggle_typing_notices),
+                )
+                .child(
+                    toggle_row(
+                        "read-receipts",
+                        "Send read receipts",
+                        "Show others when you reach their messages. When off, only your own unread counts update.",
+                        s.send_read_receipts,
+                        t,
+                    )
+                    .on_press(AppState::toggle_read_receipts),
+                ),
+        )
         .child(hairline(t.separator))
         .child(
             row().child(

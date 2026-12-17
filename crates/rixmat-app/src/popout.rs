@@ -114,6 +114,7 @@ impl AppState {
         p.draft.replace_text("");
         let (room_id, thread_root) =
             (p.target.room_id().to_owned(), p.target.thread_root().map(str::to_owned));
+        self.typing_stop();
         self.send_from(key, room_id, body, thread_root);
     }
 
@@ -165,6 +166,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     let submit_key = key.to_owned();
     let edit_key = key.to_owned();
     let key_key = key.to_owned();
+    let change_key = key.to_owned();
     let placeholder = match p.target {
         Target::Room(_) => format!("Message {}", s.popout_title(&p.target)),
         Target::Thread { .. } => "Reply in thread".into(),
@@ -175,6 +177,13 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         })
         .on_input_key(move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.composer_key(&key_key, ev, tx)
+        })
+        .on_input_change(move |s: &mut AppState, tx: &mut Tx| {
+            let popout = s.popouts.iter().find(|p| p.key == change_key);
+            let room =
+                popout.filter(|p| p.target.thread_root().is_none()).map(|p| p.target.room_id().to_owned());
+            let has_text = popout.is_some_and(|p| !p.draft.text.trim().is_empty());
+            s.typing_changed(room, has_text, tx);
         })
         .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key));
     let send =
@@ -200,12 +209,26 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         .children(crate::view::widgets::error_bar(s, t))
         .child(
             col()
-                .key("popout-scroll")
+                .key("popout-wrap")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .scroll(ScrollSpec { stick_bottom: true })
-                .child(feed),
+                .child(
+                    col()
+                        .key("popout-scroll")
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .scroll(ScrollSpec { stick_bottom: true })
+                        .child(feed),
+                )
+                .children(
+                    p.target
+                        .thread_root()
+                        .is_none()
+                        .then(|| crate::view::presence::typing_line(s, Some(p.target.room_id()), t))
+                        .flatten(),
+                ),
         )
         .child(hairline(t.card_border))
         .children(crate::reply_edit::strip(s, key, "popout-composer", t))

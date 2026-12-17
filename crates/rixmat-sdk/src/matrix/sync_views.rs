@@ -7,7 +7,9 @@
 mod details;
 
 use super::media::MediaStore;
-use crate::{Action, Invite, Message, MessageKind, Reaction, ReplyTo, Room, Snapshot, Space, excerpt};
+use crate::{
+    Action, Invite, Message, MessageKind, Person, Reaction, ReplyTo, Room, Snapshot, Space, excerpt,
+};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -48,6 +50,7 @@ use matrix_sdk_ui::{
     timeline::{
         AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeKind,
         RoomExt, TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem,
+        TimelineReadReceiptTracking,
     },
 };
 use std::{collections::HashMap, pin::pin, sync::Arc, time::Duration};
@@ -121,6 +124,8 @@ struct Live {
     root: Option<String>,
     timeline: Arc<Timeline>,
     messages: Feed<Vec<Message>>,
+    /// Who is typing in this room; only main timelines listen.
+    typing: Option<Feed<Vec<Person>>>,
     /// The last event the user had read when a room with unread messages was opened.
     read_up_to: Option<String>,
 }
@@ -412,6 +417,29 @@ impl Views {
                     anyhow::bail!("Event is not in an open timeline")
                 });
             }
+            Action::SetTyping { room_id, typing } => {
+                self.spawn(async move |client, _| {
+                    let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
+                    room.typing_notice(typing).await?;
+                    Ok(())
+                });
+            }
+            Action::MarkRead { room_id, private } => {
+                let timeline = self
+                    .timeline
+                    .as_ref()
+                    .filter(|live| live.room_id == room_id && live.root.is_none())
+                    .or_else(|| self.pinned.get(&(room_id, None)))
+                    .map(|live| live.timeline.clone());
+                let Some(timeline) = timeline else {
+                    return;
+                };
+                self.spawn(async move |_, _| {
+                    let receipt = if private { ReceiptType::ReadPrivate } else { ReceiptType::Read };
+                    let _ = timeline.mark_as_read(receipt).await?;
+                    Ok(())
+                });
+            }
             Action::CreateRoom { name, encrypted, space_id } => {
                 let name = name.trim().to_owned();
                 if name.is_empty() {
@@ -477,7 +505,8 @@ impl Views {
         // Read before the timeline task marks the room read.
         let read_up_to = if root.is_none() { self.read_up_to(room_id, &timeline).await } else { None };
         let messages = self.timeline_task(timeline.clone(), room_id.to_owned(), root.clone()).await;
-        Ok(Live { room_id: room_id.to_owned(), root, timeline, messages, read_up_to })
+        let typing = if root.is_none() { self.typing_task(room_id) } else { None };
+        Ok(Live { room_id: room_id.to_owned(), root, timeline, messages, typing, read_up_to })
     }
 
     async fn read_up_to(&self, room_id: &str, timeline: &Timeline) -> Option<String> {
@@ -554,6 +583,16 @@ impl Views {
                 },
             );
         state.messages = messages;
+        let mut typing = HashMap::new();
+        for live in self.timeline.iter().chain(self.pinned.values()) {
+            if let Some(feed) = &live.typing {
+                let people = feed.latest.borrow();
+                if !people.is_empty() {
+                    typing.insert(live.room_id.clone(), people.clone());
+                }
+            }
+        }
+        state.typing = typing;
     }
 
     /// Puts each newly failed send in `last_error` once, so it isn't only a mark on the message.
@@ -674,6 +713,43 @@ impl Views {
         Feed { latest, _task: task }
     }
 
+    fn typing_task(&self, room_id: &str) -> Option<Feed<Vec<Person>>> {
+        let room = self.client.get_room(&RoomId::parse(room_id).ok()?)?;
+        let (guard, mut rx) = room.subscribe_to_typing_notifications();
+        let (tx, latest) = Self::publisher(&self.changed, Vec::new());
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            let mut cache: HashMap<String, Person> = HashMap::new();
+            loop {
+                let ids = match rx.recv().await {
+                    Ok(ids) => ids,
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                };
+                let mut people = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let person = if let Some(person) = cache.get(id.as_str()) {
+                        person.clone()
+                    } else {
+                        let member = room.get_member_no_sync(&id).await.ok().flatten();
+                        let display = member.as_ref().and_then(|m| m.display_name());
+                        let avatar = member.as_ref().and_then(|m| m.avatar_url()).map(ToString::to_string);
+                        let (name, _, avatar) =
+                            sender_identity(display, false, avatar.as_deref(), id.as_str());
+                        let person = Person { user_id: id.to_string(), name, avatar };
+                        cache.insert(id.to_string(), person.clone());
+                        person
+                    };
+                    people.push(person);
+                }
+                if !tx.publish(people) {
+                    break;
+                }
+            }
+        });
+        Some(Feed { latest, _task: Task(vec![task]) })
+    }
+
     async fn timeline_task(
         &self,
         timeline: Arc<Timeline>,
@@ -682,26 +758,40 @@ impl Views {
     ) -> Feed<Vec<Message>> {
         let mut debug = self.debug.subscribe();
         let me = self.client.user_id().map(ToOwned::to_owned);
+        let me_for_messages = me.clone();
         let media = self.media.clone();
         let live = timeline.clone();
-        let is_main = root.is_none();
-        let messages = move |items: &Vector<Arc<TimelineItem>>, show_json| {
-            items
-                .iter()
-                .filter_map(|item| project(item, &room_id, root.as_deref(), me.as_deref(), show_json, &media))
-                .collect()
-        };
+        let room = RoomId::parse(&room_id).ok().and_then(|id| self.client.get_room(&id));
+        let messages =
+            move |items: &Vector<Arc<TimelineItem>>, show_json, profiles: &HashMap<String, Person>| {
+                items
+                    .iter()
+                    .filter_map(|item| {
+                        project(
+                            item,
+                            &room_id,
+                            root.as_deref(),
+                            me_for_messages.as_deref(),
+                            show_json,
+                            &media,
+                            profiles,
+                        )
+                    })
+                    .collect()
+            };
         // Publish the room and the SDK's initial items together, without waiting for backfill.
         let (mut items, stream) = live.subscribe().await;
-        let (tx, latest) = Self::publisher(&self.changed, messages(&items, *debug.borrow_and_update()));
+        let mut profiles = HashMap::new();
+        if let Some(room) = &room {
+            refresh_profiles(room, &items, me.as_deref(), &mut profiles).await;
+        }
+        let (tx, latest) =
+            Self::publisher(&self.changed, messages(&items, *debug.borrow_and_update(), &profiles));
         let watch = tokio::spawn(async move {
             let mut stream = pin!(stream);
             let mut asked = std::collections::HashSet::new();
             loop {
                 fetch_replied_to(&live, &items, &mut asked);
-                if is_main {
-                    let _ = live.mark_as_read(ReceiptType::Read).await;
-                }
                 tokio::select! {
                     diffs = stream.next() => match diffs {
                         Some(diffs) => diffs.into_iter().for_each(|diff| diff.apply(&mut items)),
@@ -709,7 +799,10 @@ impl Views {
                     },
                     changed = debug.changed() => if changed.is_err() { break },
                 }
-                if !tx.publish(messages(&items, *debug.borrow_and_update())) {
+                if let Some(room) = &room {
+                    refresh_profiles(room, &items, me.as_deref(), &mut profiles).await;
+                }
+                if !tx.publish(messages(&items, *debug.borrow_and_update(), &profiles)) {
                     break;
                 }
             }
@@ -748,7 +841,13 @@ fn focus(root: Option<&str>, hide_threaded_events: bool) -> Result<TimelineFocus
 
 async fn build_timeline(client: &Client, room_id: &str, focus: TimelineFocus) -> Result<Arc<Timeline>> {
     let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
-    Ok(Arc::new(room.timeline_builder().with_focus(focus).build().await?))
+    Ok(Arc::new(
+        room.timeline_builder()
+            .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+            .with_focus(focus)
+            .build()
+            .await?,
+    ))
 }
 
 /// A sender's display label, disambiguation flag and avatar from the room's
@@ -830,6 +929,35 @@ async fn own_profile(client: &Client) -> (String, Option<String>) {
     (name.unwrap_or_else(|| me.localpart().to_owned()), avatar)
 }
 
+async fn refresh_profiles(
+    room: &matrix_sdk::Room,
+    items: &Vector<Arc<TimelineItem>>,
+    me: Option<&UserId>,
+    cache: &mut HashMap<String, Person>,
+) {
+    let mut missing: Vec<OwnedUserId> = Vec::new();
+    for item in items {
+        let Some(event) = item.as_event() else { continue };
+        for user in event.read_receipts().keys() {
+            let user_id: &UserId = user;
+            if Some(user_id) == me || user_id == event.sender() {
+                continue;
+            }
+            let id = user.to_string();
+            if !cache.contains_key(&id) && !missing.iter().any(|seen| seen == user) {
+                missing.push(user.clone());
+            }
+        }
+    }
+    for user in missing {
+        let member = room.get_member_no_sync(&user).await.ok().flatten();
+        let display = member.as_ref().and_then(|m| m.display_name());
+        let avatar = member.as_ref().and_then(|m| m.avatar_url()).map(ToString::to_string);
+        let (name, _, avatar) = sender_identity(display, false, avatar.as_deref(), user.as_str());
+        cache.insert(user.to_string(), Person { user_id: user.to_string(), name, avatar });
+    }
+}
+
 fn project(
     item: &TimelineItem,
     room_id: &str,
@@ -837,6 +965,7 @@ fn project(
     me: Option<&UserId>,
     show_json: bool,
     media: &MediaStore,
+    profiles: &HashMap<String, Person>,
 ) -> Option<Message> {
     let event = item.as_event()?;
     let msglike = event.content().as_msglike()?;
@@ -855,6 +984,21 @@ fn project(
             key: key.clone(),
             count: u32::try_from(senders.len()).unwrap_or(u32::MAX),
             by_me: me.is_some_and(|me| senders.contains_key(me)),
+        })
+        .collect();
+    let read_by = event
+        .read_receipts()
+        .keys()
+        .filter(|user| {
+            let user: &UserId = user;
+            Some(user) != me && user != event.sender()
+        })
+        .map(|user| {
+            profiles.get(user.as_str()).cloned().unwrap_or_else(|| Person {
+                user_id: user.to_string(),
+                name: sender_identity(None, false, None, user.as_str()).0,
+                avatar: None,
+            })
         })
         .collect();
     let raw_json =
@@ -884,6 +1028,7 @@ fn project(
         timestamp_ms: Some(u64::from(event.timestamp().0)),
         kind,
         reactions,
+        read_by,
         thread_replies: msglike.thread_summary.as_ref().map_or(0, |s| s.num_replies),
         raw_json,
         pending: event.event_id().is_none(),

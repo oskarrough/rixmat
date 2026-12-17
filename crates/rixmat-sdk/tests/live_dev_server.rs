@@ -404,3 +404,65 @@ fn room_details_members_leave_and_direct_messages() {
     bob.sign_out();
     alice.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn typing_and_read_receipts_round_trip() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let name = format!("presence-{}", std::process::id());
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: true, space_id: None });
+    let snap = alice.until("room created", |s| s.active_room_info().is_some_and(|r| r.name == name));
+    let room_id = snap.active_room.unwrap();
+    alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+    bob.act(Action::AcceptInvite(room_id.clone()));
+    bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id));
+
+    bob.act(Action::SendMessage {
+        room_id: room_id.clone(),
+        body: "are you there?".into(),
+        thread_root: None,
+    });
+    alice.until("message", |s| find(s, "are you there?").is_some());
+    alice.until("unread before receipt", |s| s.active_room_info().is_some_and(|r| r.unread > 0));
+
+    // Alice types; Bob sees her name, then sees her stop.
+    alice.act(Action::SetTyping { room_id: room_id.clone(), typing: true });
+    let snap = bob.until("alice typing", |s| {
+        s.typing.get(&room_id).is_some_and(|p| p.iter().any(|u| u.user_id == "@alice:localhost"))
+    });
+    let typer = &snap.typing.get(&room_id).unwrap()[0];
+    assert!(!typer.name.is_empty());
+    alice.act(Action::SetTyping { room_id: room_id.clone(), typing: false });
+    bob.until("typing stopped", |s| s.typing.get(&room_id).is_none_or(Vec::is_empty));
+
+    // A public read receipt clears Alice's unread count and shows on Bob's message.
+    alice.act(Action::MarkRead { room_id: room_id.clone(), private: false });
+    alice.until("unread cleared", |s| s.active_room_info().is_some_and(|r| r.unread == 0));
+    bob.until("alice read", |s| {
+        find(s, "are you there?").is_some_and(|m| m.read_by.iter().any(|p| p.user_id == "@alice:localhost"))
+    });
+
+    // A private receipt still clears Alice's unread count but stays off Bob's screen.
+    bob.act(Action::SendMessage {
+        room_id: room_id.clone(),
+        body: "private check".into(),
+        thread_root: None,
+    });
+    alice.until("second message", |s| find(s, "private check").is_some());
+    alice.until("unread before private receipt", |s| s.active_room_info().is_some_and(|r| r.unread > 0));
+    alice.act(Action::MarkRead { room_id: room_id.clone(), private: true });
+    alice.until("unread cleared privately", |s| s.active_room_info().is_some_and(|r| r.unread == 0));
+    std::thread::sleep(Duration::from_millis(1200));
+    let snap = bob.backend.snapshot();
+    let private = find(&snap, "private check").expect("bob still has his message");
+    assert!(
+        private.read_by.iter().all(|p| p.user_id != "@alice:localhost"),
+        "a private receipt stays private: {:?}",
+        private.read_by
+    );
+
+    bob.sign_out();
+    alice.sign_out();
+}
