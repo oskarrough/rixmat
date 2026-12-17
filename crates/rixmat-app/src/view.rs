@@ -6,6 +6,7 @@ pub(crate) mod timeline;
 pub(crate) mod top_bar;
 pub(crate) mod widgets;
 
+use crate::attachments::Draft;
 use crate::state::AppState;
 use crate::{gif_picker, keys::on_key, menus, palette, reactions, settings, signin};
 use composer::composer_lines;
@@ -79,7 +80,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         main = main.child(thread_pane(s, cols.thread_beside, lines, t));
     }
 
-    col()
+    let root = col()
         .w_full()
         .h_full()
         .fill(t.bg)
@@ -94,7 +95,12 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .children(reactions::popover(s, None, t))
         .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))
-        .children(settings::overlay(s, t))
+        .children(settings::overlay(s, t));
+    if s.settings.is_some() || s.palette.open || !(cols.room || cols.thread) {
+        return root;
+    }
+    let target = if cols.room { Draft::Room } else { Draft::Thread };
+    target.drop_target(s, root)
 }
 
 #[cfg(test)]

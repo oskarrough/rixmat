@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, RoomMemberships, RoomState,
-    attachment::{AttachmentInfo, BaseImageInfo},
+    attachment::{AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo},
     ruma::{
         EventId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
         api::client::{
@@ -58,6 +58,7 @@ pub(super) enum Update {
     Changed,
     Select(String),
     Failed(String),
+    UploadLimit(u64),
     OwnProfile {
         name: String,
         avatar: Option<String>,
@@ -166,6 +167,12 @@ impl Views {
             let (name, avatar) = own_profile(&profile_client).await;
             let _ = profile_tx.send(Update::OwnProfile { name, avatar });
         })]));
+        views.spawn(async move |client, tx| {
+            if let Ok(limit) = client.load_or_fetch_max_upload_size().await {
+                let _ = tx.send(Update::UploadLimit(limit.into()));
+            }
+            Ok(())
+        });
         views
     }
 
@@ -204,6 +211,7 @@ impl Views {
                 rixmat_obs::record("sync", start.elapsed(), false);
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
+            Update::UploadLimit(limit) => state.max_upload_size = Some(limit),
             Update::Failed(message) => state.last_error = Some(message),
             Update::OwnProfile { name, avatar } => {
                 if !name.is_empty() {
@@ -272,7 +280,8 @@ impl Views {
                 });
             }
             Action::SendAttachment { room_id, filename, mime, bytes, width, height, body, thread_root } => {
-                if bytes.is_empty() {
+                if state.max_upload_size.is_some_and(|max| bytes.len() as u64 > max) {
+                    state.last_error = Some(format!("{filename} exceeds the server’s upload limit"));
                     return;
                 }
                 let timeline = self.timeline_for(&room_id, thread_root.as_deref());
@@ -757,18 +766,21 @@ fn event_id(event: &EventTimelineItem) -> Option<String> {
 }
 
 fn message_kind(msgtype: &MessageType, media: &MediaStore) -> MessageKind {
+    let file = |source: &MediaSource, filename: &str, size: Option<UInt>| MessageKind::File {
+        mxc_url: media.note(source),
+        filename: filename.to_owned(),
+        size: size.map(u64::from),
+    };
     match msgtype {
+        MessageType::File(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
+        MessageType::Audio(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
+        MessageType::Video(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
         MessageType::Text(_) | MessageType::Emote(_) => MessageKind::Text,
         MessageType::Notice(_) => MessageKind::Notice,
         MessageType::Image(image) => {
             let info = image.info.as_deref();
-            let mxc_url = match &image.source {
-                MediaSource::Plain(uri) => uri.to_string(),
-                MediaSource::Encrypted(file) => file.url.to_string(),
-            };
-            media.note(&mxc_url, &image.source);
             MessageKind::Image {
-                mxc_url,
+                mxc_url: media.note(&image.source),
                 mime: info.and_then(|i| i.mimetype.clone()),
                 width: info.and_then(|i| i.width).and_then(to_u32),
                 height: info.and_then(|i| i.height).and_then(to_u32),
@@ -787,16 +799,20 @@ fn attachment_config(
     filename: &str,
 ) -> AttachmentConfig {
     let body = body.trim();
-    let info = (mime.type_() == mime::IMAGE).then(|| {
-        AttachmentInfo::Image(BaseImageInfo {
+    let size = UInt::new(size as u64);
+    let info = match mime.type_() {
+        mime::IMAGE => AttachmentInfo::Image(BaseImageInfo {
             width: width.map(UInt::from),
             height: height.map(UInt::from),
-            size: UInt::new(size as u64),
+            size,
             ..Default::default()
-        })
-    });
+        }),
+        mime::AUDIO => AttachmentInfo::Audio(BaseAudioInfo { size, ..Default::default() }),
+        mime::VIDEO => AttachmentInfo::Video(BaseVideoInfo { size, ..Default::default() }),
+        _ => AttachmentInfo::File(BaseFileInfo { size }),
+    };
     let caption = (!body.is_empty() && body != filename).then(|| TextMessageEventContent::plain(body));
-    AttachmentConfig { info, caption, ..Default::default() }
+    AttachmentConfig { info: Some(info), caption, ..Default::default() }
 }
 
 async fn create_room(client: &Client, name: String, encrypted: bool, space: bool) -> Result<String> {
@@ -897,6 +913,9 @@ mod tests {
         ));
         assert!(config.caption.is_some());
         let file = attachment_config(&mime::APPLICATION_PDF, 10, None, None, "a.pdf", "a.pdf");
-        assert!(file.info.is_none() && file.caption.is_none());
+        assert!(file.caption.is_none());
+        assert!(
+            matches!(file.info, Some(AttachmentInfo::File(BaseFileInfo { size })) if size == UInt::new(10))
+        );
     }
 }

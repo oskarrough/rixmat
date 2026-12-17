@@ -81,6 +81,9 @@ impl Backend for MatrixBackend {
             tracing::warn!("Matrix action queue full or closed");
         }
     }
+    fn can_dispatch(&self, count: usize) -> bool {
+        !self.actions.is_closed() && self.actions.capacity() >= count
+    }
     fn media(&self, mxc_url: &str) -> Media {
         self.media.get(mxc_url)
     }

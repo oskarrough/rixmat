@@ -1,3 +1,5 @@
+use crate::attachments::Draft;
+use crate::state::AppState;
 use crate::theme::Colors;
 use rune::tok::radius;
 use rune::{El, TextEdit, auto_grow, col, row, text_input};
@@ -22,20 +24,31 @@ pub(crate) fn composer_input(edit: &TextEdit, key: &str, label: &str, placeholde
 
 /// The composer row: `input` grows from one line to `lines`, then scrolls inside, and the
 /// `send` button stays level with its last line.
-pub(crate) fn composer(key: &str, input: El, lines: usize, send: El, t: Colors) -> El {
+pub(crate) fn composer(s: &AppState, draft: Draft<'_>, input: El, lines: usize, send: El, t: Colors) -> El {
+    let key = draft.row();
+    let input = draft.paste(s, input);
     let pad_y = (COMPOSER_H - t.body().line_px()) / 2.0;
     let frame = col()
         .key(format!("{key}-frame"))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
-        .px(10.0)
+        .pl(6.0)
+        .pr(10.0)
         .py(pad_y)
         .radius(radius::SM)
         .fill(t.bg)
         .border(1.0, t.card_border)
         .focus_within_ring(1.0, -1.0, t.accent)
-        .child(auto_grow(input, 1, lines).key(format!("{key}-scroll")));
+        .children(draft.chips(s, t))
+        .child(
+            row()
+                .w_full()
+                .items_end()
+                .gap(6.0)
+                .children(draft.attach(s, t))
+                .child(auto_grow(input, 1, lines).key(format!("{key}-scroll")).min_w(0.0)),
+        );
     row()
         .key(key.to_owned())
         .w_full()

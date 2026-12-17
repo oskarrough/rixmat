@@ -49,6 +49,11 @@ pub(crate) const SCENES: &[Scene] = &[
         s.gif_draft_changed(Composer::Main);
         s.gifs.select(5);
     }),
+    ("files", files),
+    ("files-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        files(s);
+    }),
     ("actions", |s| reaction_scene(s, false, false)),
     ("actions-paper", |s| reaction_scene(s, true, false)),
     ("emoji", |s| reaction_scene(s, false, true)),
@@ -104,4 +109,14 @@ fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {
     } else {
         rune::scene_hover(format!("msg-{id}"));
     }
+}
+
+fn files(s: &mut AppState) {
+    s.dispatch(Action::OpenThread(None));
+    let Some(room) = s.snap.active_room.clone() else { return };
+    s.stage_bytes(&room, "notes.txt", b"One last thing before Friday.".to_vec());
+    s.send_main();
+    s.stage_bytes(&room, "ship-it.gif", rixmat_sdk::FAKE_GIF.to_vec());
+    s.stage_bytes(&room, "release-plan.pdf", vec![0; 32000]);
+    s.draft.replace_text("Friday’s release");
 }

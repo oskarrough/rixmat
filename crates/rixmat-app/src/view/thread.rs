@@ -2,6 +2,7 @@ use super::THREAD_W;
 use super::composer::{composer, composer_input};
 use super::timeline::message_row;
 use super::widgets::pill_btn;
+use crate::attachments::Draft;
 use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
 use crate::state::AppState;
@@ -62,8 +63,12 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
     let send = pill_btn("send-thread", "Reply", true, t).on_press(|s: &mut AppState| s.send_thread());
 
     let pane = col().key("thread-pane").h_full().min_h(0.0).fill(t.card);
-    if beside { pane.w(THREAD_W) } else { pane.grow(1.0).shrink() }
-        .child(header)
+    let pane = if beside {
+        Draft::Thread.drop_target(s, pane.w(THREAD_W))
+    } else {
+        pane.grow(1.0).shrink().children(super::widgets::error_bar(s, t))
+    };
+    pane.child(header)
         .child(hairline(t.card_border))
         .child(
             col()
@@ -75,5 +80,6 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
                 .child(feed),
         )
         .child(hairline(t.card_border))
-        .child(composer("thread-composer", input, lines, send, t))
+        .children(Draft::Thread.hint(s, t))
+        .child(composer(s, Draft::Thread, input, lines, send, t))
 }

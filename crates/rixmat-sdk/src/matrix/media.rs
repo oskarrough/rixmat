@@ -1,4 +1,4 @@
-//! Image files for timeline messages. Projection notes each image's source
+//! Timeline attachments. Projection notes each file's source
 //! (keys included, for encrypted rooms); the UI asks by mxc URL and gets the
 //! decrypted bytes once a background download lands. Bytes stay in memory
 //! for the session.
@@ -37,12 +37,15 @@ impl MediaStore {
         (Arc::new(store), rx)
     }
 
-    /// Remembers how to download the file `mxc_url` names.
-    pub(super) fn note(&self, mxc_url: &str, source: &MediaSource) {
+    /// Remembers how to download a file and returns its mxc URL.
+    pub(super) fn note(&self, source: &MediaSource) -> String {
+        let mxc_url = match source {
+            MediaSource::Plain(uri) => uri.to_string(),
+            MediaSource::Encrypted(file) => file.url.to_string(),
+        };
         let mut sources = self.sources.lock().unwrap_or_else(PoisonError::into_inner);
-        if !sources.contains_key(mxc_url) {
-            sources.insert(mxc_url.to_owned(), source.clone());
-        }
+        sources.entry(mxc_url.clone()).or_insert_with(|| source.clone());
+        mxc_url
     }
 
     /// The file so far, asking the actor to download it the first time.
@@ -72,7 +75,7 @@ impl MediaStore {
                 Ok(bytes) => Media::Ready(bytes.into()),
                 Err(e) => {
                     tracing::warn!("Cannot download media: {e}");
-                    Media::Failed("Cannot load image".into())
+                    Media::Failed("Cannot download file".into())
                 }
             };
             store.land(mxc_url, media);

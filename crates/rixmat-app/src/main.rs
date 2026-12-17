@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod attachments;
 mod avatar;
 mod fake_gif;
 mod gif_picker;

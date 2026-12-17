@@ -1,6 +1,7 @@
 use super::composer::{composer, composer_input};
 use super::room_header::room_header;
 use super::widgets::{error_bar, pill_btn, verification_notice};
+use crate::attachments::Draft;
 use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
 use crate::state::AppState;
@@ -124,7 +125,7 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Main, ev, tx))
             .on_submit(|s: &mut AppState, _| s.send_main());
     let send = pill_btn("send-main", "Send", true, t).on_press(|s: &mut AppState| s.send_main());
-    let composer = composer("composer", input, lines, send, t);
+    let composer = composer(s, Draft::Room, input, lines, send, t);
 
     let mut pane = col()
         .key("timeline-pane")
@@ -161,6 +162,7 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             .child(feed),
     )
     .child(hairline(t.card_border))
+    .children(Draft::Room.hint(s, t))
     .child(composer)
 }
 

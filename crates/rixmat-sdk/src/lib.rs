@@ -7,7 +7,7 @@ pub use matrix::MatrixBackend;
 
 use std::{collections::HashMap, sync::Arc};
 
-/// An image message's file, as far as the backend has got with it.
+/// A message's file, as far as the backend has got with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Media {
     Loading,
@@ -94,6 +94,11 @@ pub enum MessageKind {
         width: Option<u32>,
         height: Option<u32>,
     },
+    File {
+        mxc_url: String,
+        filename: String,
+        size: Option<u64>,
+    },
     Notice,
     Other,
 }
@@ -144,6 +149,8 @@ pub struct Snapshot {
     pub user_avatar: Option<String>,
     pub verify: VerifyState,
     pub debug_inspector: bool,
+    /// Per-file byte limit advertised by this homeserver, when known.
+    pub max_upload_size: Option<u64>,
     pub spaces: Vec<Space>,
     pub active_space: Option<String>,
     pub rooms: Vec<Room>,
@@ -319,7 +326,11 @@ impl std::fmt::Debug for Action {
 pub trait Backend {
     fn snapshot(&self) -> Snapshot;
     fn dispatch(&mut self, action: Action);
-    /// The file behind an image message's `mxc_url`. The first ask starts a
+    /// Whether a batch fits without losing actions to a full queue.
+    fn can_dispatch(&self, _count: usize) -> bool {
+        true
+    }
+    /// The file behind a message's `mxc_url`. The first ask starts a
     /// download and answers `Loading`; the backend wakes the UI when it lands.
     fn media(&self, mxc_url: &str) -> Media;
 }
@@ -351,6 +362,7 @@ impl FakeBackend {
             user_avatar: Some("mxc://fake/avatar-oskar".into()),
             verify: VerifyState::NeedsUnlock,
             debug_inspector: false,
+            max_upload_size: None,
             spaces: vec![
                 Space { id: "s-home".into(), name: "Home".into(), badge: "H".into() },
                 Space { id: "s-arbe".into(), name: "Arbe".into(), badge: "A".into() },
@@ -556,15 +568,13 @@ impl Backend for FakeBackend {
                 });
             }
             Action::SendAttachment { room_id, filename, mime, bytes, width, height, body, thread_root } => {
-                if bytes.is_empty() {
-                    return;
-                }
+                let mxc_url = format!("mxc://fake/{}", self.next_msg);
+                let size = Some(bytes.len() as u64);
+                self.media.insert(mxc_url.clone(), Arc::from(bytes));
                 let kind = if mime.starts_with("image/") {
-                    let mxc_url = format!("mxc://fake/{}", self.next_msg);
-                    self.media.insert(mxc_url.clone(), Arc::from(bytes));
                     MessageKind::Image { mxc_url, mime: Some(mime), width, height }
                 } else {
-                    MessageKind::Other
+                    MessageKind::File { mxc_url, filename: filename.clone(), size }
                 };
                 let body = if body.trim().is_empty() { filename } else { body.trim().to_owned() };
                 let id = self.next_id();

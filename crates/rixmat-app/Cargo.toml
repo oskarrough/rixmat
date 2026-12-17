@@ -9,7 +9,8 @@ path = "src/main.rs"
 
 [dependencies]
 rixmat-obs.workspace = true
-rune.workspace = true
+rune = { workspace = true, features = ["native-file-dialog"] }
+mime_guess = "2"
 rixmat-sdk.workspace = true
 rune-kit.workspace = true
 rune-notify.workspace = true

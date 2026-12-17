@@ -1,4 +1,5 @@
 use crate::appearance;
+use crate::attachments::{Draft, Files};
 use crate::gif_picker::{Composer, GifPicker};
 use crate::theme::{self, Density, ThemeDoc};
 use crate::{media, notify, palette, popout, prefs, reactions, settings, signin};
@@ -29,6 +30,7 @@ pub(crate) struct AppState {
     /// Message whose raw event the debug inspector shows.
     pub(crate) inspected: Option<String>,
     pub(crate) gifs: GifPicker,
+    pub(crate) files: Files,
     pub(crate) emoji: Option<reactions::Picker>,
     /// A context menu Rune asked this app to draw, and the window it belongs to.
     pub(crate) menu: Option<(Option<String>, rune::PopupMenuRequest)>,
@@ -80,6 +82,7 @@ impl AppState {
             new_encrypted: true,
             inspected: None,
             gifs: GifPicker::default(),
+            files: Files::default(),
             emoji: None,
             menu: None,
             error: None,
@@ -245,6 +248,7 @@ impl AppState {
             swap_draft(&mut self.thread_drafts, &mut self.thread_draft, thread_before, next);
             self.gif_draft_changed(Composer::Thread);
         }
+        self.finish_saves();
         let notes = self.notifier.diff(&self.snap, self.focused);
         if self.handle.is_some() {
             notify::post(notes);
@@ -272,6 +276,7 @@ impl AppState {
         self.nav_open = false;
         self.inspected = None;
         self.gifs = GifPicker::default();
+        self.files.clear();
         self.emoji = None;
         self.menu = None;
         self.error = None;
@@ -291,6 +296,9 @@ impl AppState {
     }
 
     pub(crate) fn send_main(&mut self) {
+        if self.send_files(Draft::Room) {
+            return;
+        }
         let Some(room_id) = self.snap.active_room.clone() else {
             return;
         };
@@ -306,6 +314,9 @@ impl AppState {
     }
 
     pub(crate) fn send_thread(&mut self) {
+        if self.send_files(Draft::Thread) {
+            return;
+        }
         let (Some(room_id), Some(root_id)) = (self.snap.active_room.clone(), self.snap.active_thread.clone())
         else {
             return;

@@ -41,7 +41,7 @@ pub(crate) fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String
         .focus_border(t.accent)
 }
 
-pub(super) fn error_bar(s: &AppState, t: Colors) -> Option<El> {
+pub(crate) fn error_bar(s: &AppState, t: Colors) -> Option<El> {
     let message = s.error()?;
     Some(
         row()

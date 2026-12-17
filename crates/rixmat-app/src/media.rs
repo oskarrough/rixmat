@@ -73,6 +73,9 @@ pub fn body(s: &AppState, m: &Message, t: Colors) -> El {
         MessageKind::Image { mxc_url, width, height, .. } => {
             inline_image(s, m, mxc_url, (*width, *height), t)
         }
+        MessageKind::File { mxc_url, filename, size } => {
+            crate::attachments::file_row(s, m, mxc_url, filename, *size, t)
+        }
         _ => markdown(&m.body, t),
     }
 }

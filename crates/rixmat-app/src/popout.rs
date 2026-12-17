@@ -2,6 +2,7 @@
 //! with the main window, pins its target in the backend so it stays live
 //! while the main window moves on, and has a composer of its own.
 
+use crate::attachments::Draft;
 use crate::state::AppState;
 use crate::view::composer::{composer, composer_input, composer_lines};
 use crate::view::timeline::message_row;
@@ -27,13 +28,13 @@ impl Target {
         }
     }
 
-    fn room_id(&self) -> &str {
+    pub(crate) fn room_id(&self) -> &str {
         match self {
             Self::Room(room_id) | Self::Thread { room_id, .. } => room_id,
         }
     }
 
-    fn thread_root(&self) -> Option<&str> {
+    pub(crate) fn thread_root(&self) -> Option<&str> {
         match self {
             Self::Room(_) => None,
             Self::Thread { root, .. } => Some(root),
@@ -50,7 +51,7 @@ impl Target {
 }
 
 pub struct Popout {
-    key: String,
+    pub(crate) key: String,
     pub target: Target,
     pub draft: TextEdit,
     /// `None` until the window opens; headless runs never get one.
@@ -100,6 +101,9 @@ impl AppState {
     }
 
     fn send_popout(&mut self, key: &str) {
+        if self.send_files(Draft::Popout(key)) {
+            return;
+        }
         let Some(p) = self.popouts.iter_mut().find(|p| p.key == key) else {
             return;
         };
@@ -125,6 +129,7 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
         s.emoji = None;
     }
     if let Some(i) = s.popouts.iter().position(|p| p.key == key) {
+        s.files.forget(&key);
         let popout = s.popouts.remove(i);
         s.dispatch(popout.target.pin(false));
     }
@@ -170,9 +175,10 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key));
     let send =
         pill_btn("popout-send", "Send", true, t).on_press(move |s: &mut AppState| s.send_popout(&send_key));
-    let composer = composer("popout-composer", input, lines, send, t);
+    let draft = Draft::Popout(key);
+    let composer = composer(s, draft, input, lines, send, t);
 
-    col()
+    let root = col()
         .key("popout")
         .w_full()
         .h_full()
@@ -187,6 +193,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
                 .child(spacer()),
         )
         .child(hairline(t.card_border))
+        .children(crate::view::widgets::error_bar(s, t))
         .child(
             col()
                 .key("popout-scroll")
@@ -197,9 +204,11 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
                 .child(feed),
         )
         .child(hairline(t.card_border))
+        .children(draft.hint(s, t))
         .child(composer)
         .children(crate::reactions::popover(s, Some(key), t))
-        .children(crate::menus::overlay(s, Some(key), t))
+        .children(crate::menus::overlay(s, Some(key), t));
+    draft.drop_target(s, root)
 }
 
 #[cfg(test)]
@@ -297,6 +306,21 @@ mod tests {
             )
             .bg
         );
+    }
+
+    #[test]
+    fn files_dropped_in_a_popout_send_to_the_pinned_thread() {
+        let mut rt = Runtime::new(AppState::default(), either, (480.0, 400.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("popout-thread");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        rt.drop_files(vec![path], rt.find("popout-scroll"));
+        rt.frame(0.1);
+        assert!(rt.find("popout-composer-files").is_some());
+        rt.click("popout-send");
+        let sent = rt.state.snap.messages.last().unwrap();
+        assert_eq!(sent.thread_root.as_deref(), Some("m2"));
+        assert_eq!(sent.body, "Cargo.toml");
     }
 
     #[test]

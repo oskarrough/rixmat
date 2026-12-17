@@ -93,7 +93,7 @@ impl User {
     }
 
     /// Waits for `want`, failing on any surfaced error.
-    fn until(&mut self, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {
+    fn until(&self, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let snap = self.backend.snapshot();
@@ -215,4 +215,72 @@ fn two_users_talk_in_an_encrypted_room() {
 
     bob.sign_out();
     alice.sign_out();
+}
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn attachments_round_trip_in_plain_and_encrypted_rooms() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    for encrypted in [false, true] {
+        let name = format!("files-{}-{encrypted}", std::process::id());
+        alice.act(Action::CreateRoom { name: name.clone(), encrypted, space_id: None });
+        let snap = alice.until("room and upload limit", |s| {
+            s.active_room_info().is_some_and(|r| r.name == name && r.encrypted == encrypted)
+                && s.max_upload_size.is_some()
+        });
+        let room_id = snap.active_room.unwrap();
+        alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+        bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+        bob.act(Action::AcceptInvite(room_id.clone()));
+        bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id));
+        // Bob speaks first so Alice knows he has joined before sending room keys.
+        bob.act(Action::SendMessage { room_id: room_id.clone(), body: "ready".into(), thread_root: None });
+        let snap = alice.until("ready", |s| find(s, "ready").is_some());
+        let root = find(&snap, "ready").unwrap().id.clone();
+        for (filename, mime, bytes, body, thread_root) in [
+            ("ship-it.gif", "image/gif", FAKE_GIF, "Look", None),
+            ("data.bin", "application/octet-stream", b"\x00\xff\x01".as_slice(), "Here", Some(root.clone())),
+        ] {
+            if thread_root.is_some() {
+                alice.act(Action::OpenThread(thread_root.clone()));
+                bob.act(Action::OpenThread(thread_root.clone()));
+            }
+            alice.act(Action::SendAttachment {
+                room_id: room_id.clone(),
+                filename: filename.into(),
+                mime: mime.into(),
+                bytes: bytes.to_vec(),
+                width: None,
+                height: None,
+                body: body.into(),
+                thread_root: thread_root.clone(),
+            });
+            alice.until("local echo", |s| {
+                s.messages.iter().any(|m| m.body == body && m.pending && m.thread_root == thread_root)
+            });
+            let snap =
+                bob.until("attachment", |s| find(s, body).is_some_and(|m| m.thread_root == thread_root));
+            let msg = find(&snap, body).unwrap();
+            let url = match &msg.kind {
+                MessageKind::Image { mxc_url, .. } if mime == "image/gif" => mxc_url,
+                MessageKind::File { mxc_url, filename: name, size } => {
+                    assert_eq!(name, filename);
+                    assert_eq!(*size, Some(bytes.len() as u64));
+                    mxc_url
+                }
+                _ => panic!("wrong attachment kind: {:?}", msg.kind),
+            };
+            bob.until("download", |_| match bob.backend.media(url) {
+                Media::Ready(data) => {
+                    assert_eq!(data.as_ref(), bytes);
+                    true
+                }
+                Media::Failed(e) => panic!("{e}"),
+                Media::Loading => false,
+            });
+        }
+    }
+    alice.sign_out();
+    bob.sign_out();
 }
