@@ -1,4 +1,4 @@
-use crate::{AppState, Colors, field, pill_btn, theme};
+use crate::{AppState, Colors, avatar, field, pill_btn, theme};
 use rixmat_sdk::{Action, VerifyState};
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, hairline, row, spacer, text};
@@ -188,11 +188,51 @@ fn verification(s: &AppState, t: Colors) -> Option<El> {
 }
 
 fn account(s: &AppState, t: Colors) -> El {
+    let name = if s.snap.user_name.trim().is_empty() {
+        avatar::localpart(&s.snap.user_id)
+    } else {
+        s.snap.user_name.as_str()
+    };
     col()
         .w_full()
         .padding(10.0)
         .gap(10.0)
-        .child(text(s.snap.user_id.clone()).font(type_::BODY).color(t.text).w_full().wrap_anywhere())
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .center_y()
+                .child(avatar::avatar(
+                    s,
+                    &s.snap.user_id,
+                    name,
+                    s.snap.user_avatar.as_deref(),
+                    40.0,
+                    avatar::Shape::Person,
+                    t,
+                ))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(name.to_owned())
+                                .font(type_::BODY)
+                                .color(t.text)
+                                .w_full()
+                                .truncate()
+                                .help(s.snap.user_id.clone()),
+                        )
+                        .child(
+                            text(s.snap.user_id.clone())
+                                .font(type_::LABEL)
+                                .color(t.text_secondary)
+                                .w_full()
+                                .truncate(),
+                        ),
+                ),
+        )
         .child(text(verification_status(s)).font(type_::LABEL).color(t.text_secondary))
         .children(verification(s, t))
         .child(hairline(t.separator))

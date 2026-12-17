@@ -230,9 +230,11 @@ impl Actor {
         let sync = SyncService::builder(client.clone()).build().await.context("Cannot start sync")?;
         sync.start().await;
         let mut verifier = verify::Verifier::new(&client);
+        let me = client.user_id().context("Session has no user")?;
         let mut state = Snapshot {
             auth: AuthState::SignedIn,
-            user_id: client.user_id().context("Session has no user")?.to_string(),
+            user_id: me.to_string(),
+            user_name: me.localpart().to_owned(),
             ..Default::default()
         };
         let mut views =

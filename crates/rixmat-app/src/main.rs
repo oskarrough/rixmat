@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod avatar;
 mod fake_gif;
 mod gif_picker;
 mod media;
@@ -11,6 +12,7 @@ mod settings;
 mod signin;
 mod theme;
 
+use avatar::Shape;
 use gif_picker::{Composer, GifPicker};
 use rixmat_sdk::{
     Action, AuthState, Backend, FakeBackend, MatrixBackend, Message, Snapshot, VerifyState,
@@ -359,6 +361,11 @@ fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors
 }
 
 fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
+    let name = if s.snap.user_name.trim().is_empty() {
+        avatar::localpart(&s.snap.user_id)
+    } else {
+        s.snap.user_name.as_str()
+    };
     let mut bar = row().key("top-bar").w_full().h(46.0).px(14.0).gap(8.0).center_y().fill(t.card);
     if cols.compact {
         let unread = !s.nav_open && s.snap.rooms.iter().any(|r| r.unread > 0);
@@ -371,7 +378,23 @@ fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
         bar = bar.child(toggle);
     }
     bar.child(text("RIXMAT").font(type_::TITLE).color(t.text))
-        .child(text(s.snap.user_id.clone()).shrink().truncate().font(type_::LABEL).color(t.text_secondary))
+        .child(avatar::avatar(
+            s,
+            &s.snap.user_id,
+            name,
+            s.snap.user_avatar.as_deref(),
+            24.0,
+            Shape::Person,
+            t,
+        ))
+        .child(
+            text(name.to_owned())
+                .shrink()
+                .truncate()
+                .help(s.snap.user_id.clone())
+                .font(type_::LABEL)
+                .color(t.text_secondary),
+        )
         .child(spacer())
         .child(
             pill_btn("palette-open", &format!("Search  {}", palette::shortcut_label()), false, t)
@@ -493,6 +516,15 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
             .fill(if selected { accent.alpha(0.18) } else { Color::TRANSPARENT })
             .hover_fill(t.hover)
             .on_press(move |s: &mut AppState| s.open_room(id.clone()))
+            .child(avatar::avatar(
+                s,
+                &room.id,
+                &room.name,
+                room.avatar_url.as_deref(),
+                28.0,
+                if room.is_dm { Shape::Person } else { Shape::Room },
+                t,
+            ))
             .child(text(room.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate());
         if room.unread > 0 {
             r = r.child(
@@ -595,6 +627,27 @@ const QUICK_REACTION: &str = "👍";
 fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
     let debug = s.debug_inspector;
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
+    let sender_name =
+        if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() };
+    let mut header = row()
+        .gap(8.0)
+        .center_y()
+        .child(avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t))
+        .child(
+            text(sender_name.to_owned())
+                .font(type_::LABEL)
+                .color(t.text)
+                .shrink()
+                .truncate()
+                .help(m.sender.clone()),
+        );
+    if m.sender_ambiguous {
+        header = header
+            .child(text(m.sender.clone()).font(type_::LABEL).color(t.text_secondary).shrink().truncate());
+    }
+    header = header
+        .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary))
+        .children(send_status(m, t));
     let mut card = col()
         .key(format!("msg-{}", m.id))
         .w_full()
@@ -602,14 +655,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
         .py(4.0)
         .px(6.0)
         .radius(radius::SM)
-        .child(
-            row()
-                .gap(8.0)
-                .center_y()
-                .child(text(m.sender.clone()).font(type_::LABEL).color(t.text).shrink().truncate())
-                .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary))
-                .children(send_status(m, t)),
-        )
+        .child(header)
         .child(media::body(s, m, t));
     if debug {
         let id = m.id.clone();
@@ -767,14 +813,20 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
 
 fn room_header(s: &AppState, title: String, t: Colors) -> El {
     let room = s.snap.active_room_info();
-    let mut header = row()
-        .key("room-header")
-        .w_full()
-        .h(46.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
-        .child(text(title).font(type_::TITLE).color(t.text).shrink().truncate());
+    let mut left = row().gap(8.0).center_y().shrink().min_w(0.0);
+    if let Some(room) = room {
+        left = left.child(avatar::avatar(
+            s,
+            &room.id,
+            &room.name,
+            room.avatar_url.as_deref(),
+            28.0,
+            if room.is_dm { Shape::Person } else { Shape::Room },
+            t,
+        ));
+    }
+    let left = left.child(text(title).font(type_::TITLE).color(t.text).shrink().truncate());
+    let mut header = row().key("room-header").w_full().h(46.0).px(16.0).gap(8.0).center_y().child(left);
     // An open invite field needs the room more than the label does.
     if room.is_some_and(|r| r.encrypted) && !s.inviting {
         header = header.child(text("Encrypted").font(type_::LABEL).color(t.text_secondary));
@@ -825,6 +877,7 @@ fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
     for m in s.snap.thread_messages() {
         feed = feed.child(message_row(s, m, true, t));
     }
+    let root = s.snap.active_thread.as_deref().and_then(|root| s.snap.messages.iter().find(|m| m.id == root));
     let close = |label: &str| {
         pill_btn("close-thread", label, false, t)
             .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None)))
@@ -834,6 +887,11 @@ fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
         header = header.child(close("← Back").help("Back to the room"));
     }
     header = header
+        .children(root.map(|m| {
+            let name =
+                if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() };
+            avatar::avatar(s, &m.sender, name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t)
+        }))
         .child(text("Thread").font(type_::TITLE).color(t.text).shrink().truncate())
         .child(spacer())
         .child(
@@ -851,7 +909,6 @@ fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
     if beside {
         header = header.child(close("Close"));
     }
-
     let pane = col().key("thread-pane").h_full().min_h(0.0).fill(t.card);
     if beside { pane.w(THREAD_W) } else { pane.grow(1.0).shrink() }
         .child(header)
@@ -1176,6 +1233,17 @@ mod tests {
     }
 
     #[test]
+    fn messages_show_display_names_not_matrix_ids() {
+        let rt = rt();
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|text| text == "Kumbel Nilsen"), "{texts:?}");
+        assert!(!texts.iter().any(|text| text == "@kumbel:matrix.org"), "{texts:?}");
+        assert!(rt.find("msg-m1/avatar-@kumbel:matrix.org").is_some());
+        assert!(rt.find("avatar-mxc://fake/avatar-oskar").is_none(), "avatars are keyed by Matrix ID");
+        assert!(rt.find("avatar-@oskar:matrix.org").is_some());
+    }
+
+    #[test]
     fn errors_show_until_dismissed() {
         let mut rt = rt();
         rt.state.error = Some("GIF search failed".into());
@@ -1483,6 +1551,7 @@ mod tests {
             assert!(edit.text.is_empty());
         }
         assert!(s.error.is_none() && !s.gifs.is_open() && !s.inviting && !s.nav_open);
+        assert!(!s.images_decoded("mxc://fake/avatar-oskar"), "decoded avatars go with the account");
     }
 
     #[test]

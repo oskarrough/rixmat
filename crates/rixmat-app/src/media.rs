@@ -44,7 +44,7 @@ impl Images {
     }
 
     /// The decoded image for `mxc_url`, starting the download or decode it still needs.
-    fn get(&self, backend: &dyn Backend, mxc_url: &str) -> Result<Option<Image>, String> {
+    pub(crate) fn get(&self, backend: &dyn Backend, mxc_url: &str) -> Result<Option<Image>, String> {
         if let Some(image) = self.decoded.borrow().get(mxc_url) {
             return Ok(Some(image.clone()));
         }

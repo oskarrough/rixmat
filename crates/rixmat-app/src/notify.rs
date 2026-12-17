@@ -99,6 +99,7 @@ mod tests {
             id: id.into(),
             space_ids: Vec::new(),
             name: id.to_uppercase(),
+            avatar_url: None,
             unread,
             encrypted: true,
             is_dm,

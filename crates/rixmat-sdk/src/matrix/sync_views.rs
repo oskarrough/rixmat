@@ -9,10 +9,10 @@ use crate::{Action, Invite, Message, MessageKind, Reaction, Room, Snapshot, Spac
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Client, RoomState,
+    Client, RoomMemberships, RoomState,
     attachment::{AttachmentInfo, BaseImageInfo},
     ruma::{
-        EventId, OwnedServerName, RoomId, UInt, UserId,
+        EventId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
         api::client::{
             receipt::create_receipt::v3::ReceiptType,
             room::{
@@ -29,6 +29,7 @@ use matrix_sdk::{
             },
             space::{child::SpaceChildEventContent, parent::SpaceParentEventContent},
         },
+        profile::{AvatarUrl, DisplayName},
         room::RoomType,
         serde::Raw,
     },
@@ -40,7 +41,7 @@ use matrix_sdk_ui::{
     spaces::SpaceService,
     timeline::{
         AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt,
-        TimelineEventItemId, TimelineFocus, TimelineItem,
+        TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem,
     },
 };
 use std::{collections::HashMap, pin::pin, sync::Arc, time::Duration};
@@ -57,6 +58,10 @@ pub(super) enum Update {
     Changed,
     Select(String),
     Failed(String),
+    OwnProfile {
+        name: String,
+        avatar: Option<String>,
+    },
 }
 
 type RoomList = (Vec<Room>, Vec<Invite>);
@@ -121,6 +126,7 @@ pub(super) struct Views {
     spaces: Feed<SpaceGraph>,
     timeline: Option<Live>,
     thread: Option<Live>,
+    _profile: Option<Task>,
     /// Rooms and threads a popout keeps open.
     pinned: HashMap<(String, Option<String>), Live>,
     media: Arc<MediaStore>,
@@ -138,8 +144,8 @@ impl Views {
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let changed = Arc::new(Notify::new());
-        Self {
-            rooms: Self::rooms_task(room_list, &changed),
+        let mut views = Self {
+            rooms: Self::rooms_task(room_list, &changed, client.user_id().map(ToOwned::to_owned)),
             spaces: Self::spaces_task(client.clone(), &changed),
             client,
             tx,
@@ -148,11 +154,19 @@ impl Views {
             debug: watch::Sender::new(state.debug_inspector),
             timeline: None,
             thread: None,
+            _profile: None,
             pinned: HashMap::new(),
             media,
             parents: HashMap::new(),
             reported: std::collections::HashSet::new(),
-        }
+        };
+        let profile_client = views.client.clone();
+        let profile_tx = views.tx.clone();
+        views._profile = Some(Task(vec![tokio::spawn(async move {
+            let (name, avatar) = own_profile(&profile_client).await;
+            let _ = profile_tx.send(Update::OwnProfile { name, avatar });
+        })]));
+        views
     }
 
     pub(super) async fn next(&mut self) -> Update {
@@ -191,6 +205,12 @@ impl Views {
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
             Update::Failed(message) => state.last_error = Some(message),
+            Update::OwnProfile { name, avatar } => {
+                if !name.is_empty() {
+                    state.user_name = name;
+                }
+                state.user_avatar = avatar;
+            }
         }
     }
 
@@ -408,7 +428,11 @@ impl Views {
         }
     }
 
-    fn rooms_task(service: Arc<RoomListService>, changed: &Arc<Notify>) -> Feed<RoomList> {
+    fn rooms_task(
+        service: Arc<RoomListService>,
+        changed: &Arc<Notify>,
+        me: Option<OwnedUserId>,
+    ) -> Feed<RoomList> {
         let (tx, latest) = Self::publisher(changed, Default::default());
         let task = Task(vec![tokio::spawn(async move {
             let list = match service.all_rooms().await {
@@ -439,13 +463,16 @@ impl Views {
                         };
                         invites.push(Invite { room_id: id, name, inviter });
                     } else if !room.is_space() {
+                        let is_dm = room.is_direct().await.unwrap_or(false);
+                        let avatar_url = room_avatar(room, me.as_deref(), is_dm).await;
                         rooms.push(Room {
                             id,
                             space_ids: Vec::new(),
                             name,
+                            avatar_url,
                             unread: u32::try_from(room.num_unread_messages()).unwrap_or(u32::MAX),
                             encrypted: room.encryption_state().is_encrypted(),
-                            is_dm: room.is_direct().await.unwrap_or(false),
+                            is_dm,
                             mentions: u32::try_from(room.num_unread_mentions()).unwrap_or(u32::MAX),
                             preview: preview(room).await,
                         });
@@ -582,6 +609,85 @@ async fn build_timeline(client: &Client, room_id: &str, focus: TimelineFocus) ->
     Ok(Arc::new(room.timeline_builder().with_focus(focus).build().await?))
 }
 
+/// A sender's display label, disambiguation flag and avatar from the room's
+/// cached profile; no network request for a profile we don't have.
+fn sender_identity(
+    display_name: Option<&str>,
+    ambiguous: bool,
+    avatar: Option<&str>,
+    sender: &str,
+) -> (String, bool, Option<String>) {
+    let display = display_name.map(str::trim).filter(|name| !name.is_empty());
+    let name = match display {
+        Some(name) => name.to_owned(),
+        None => sender.trim_start_matches('@').split(':').next().unwrap_or(sender).to_owned(),
+    };
+    (name, display.is_some() && ambiguous, avatar.map(str::to_owned))
+}
+
+fn pick_room_avatar(own: Option<String>, is_dm: bool, other: Option<String>) -> Option<String> {
+    own.or(if is_dm { other } else { None })
+}
+
+/// The room's own avatar, or for a DM the other member's.
+async fn room_avatar(room: &matrix_sdk::Room, me: Option<&UserId>, is_dm: bool) -> Option<String> {
+    let own = room.avatar_url().map(|url| url.to_string());
+    if own.is_some() || !is_dm {
+        return pick_room_avatar(own, is_dm, None);
+    }
+    let target = room
+        .direct_targets()
+        .into_iter()
+        .filter_map(|target| OwnedUserId::try_from(target).ok())
+        .find(|id| Some(id.as_ref()) != me);
+    let target = match target {
+        Some(id) => Some(id),
+        None => room
+            .members_no_sync(RoomMemberships::JOIN)
+            .await
+            .ok()?
+            .into_iter()
+            .map(|member| member.user_id().to_owned())
+            .find(|id| Some(id.as_ref()) != me),
+    };
+    let other = match target {
+        Some(id) => room.get_member_no_sync(&id).await.ok().flatten(),
+        None => None,
+    }
+    .and_then(|member| member.avatar_url().map(ToString::to_string));
+    pick_room_avatar(own, is_dm, other)
+}
+
+async fn own_profile(client: &Client) -> (String, Option<String>) {
+    let Some(me) = client.user_id() else {
+        return (String::new(), None);
+    };
+    let mut name = None;
+    let mut avatar = None;
+    for room in client.joined_rooms() {
+        if let Ok(Some(member)) = room.get_member_no_sync(me).await {
+            if name.is_none() {
+                name = member.display_name().map(str::to_owned);
+            }
+            if avatar.is_none() {
+                avatar = member.avatar_url().map(ToString::to_string);
+            }
+        }
+        if name.is_some() && avatar.is_some() {
+            break;
+        }
+    }
+    if name.is_none()
+        && let Ok(profile) = client.account().fetch_user_profile().await
+    {
+        name = profile.get_static::<DisplayName>().ok().flatten();
+        if avatar.is_none() {
+            avatar = profile.get_static::<AvatarUrl>().ok().flatten().map(|url| url.to_string());
+        }
+    }
+    (name.unwrap_or_else(|| me.localpart().to_owned()), avatar)
+}
+
 fn project(
     item: &TimelineItem,
     room_id: &str,
@@ -611,11 +717,26 @@ fn project(
         .collect();
     let raw_json =
         show_json.then(|| event.original_json()).flatten().map(|raw| pretty_json(raw.json().get()));
+    let (sender_name, sender_ambiguous, sender_avatar) = match event.sender_profile() {
+        TimelineDetails::Ready(p) => {
+            let avatar = p.avatar_url.as_ref().map(ToString::to_string);
+            sender_identity(
+                p.display_name.as_deref(),
+                p.display_name_ambiguous,
+                avatar.as_deref(),
+                event.sender().as_str(),
+            )
+        }
+        _ => sender_identity(None, false, None, event.sender().as_str()),
+    };
     Some(Message {
         thread_root: root.filter(|root| *root != id).map(str::to_owned),
         id,
         room_id: room_id.to_owned(),
         sender: event.sender().to_string(),
+        sender_name,
+        sender_avatar,
+        sender_ambiguous,
         body,
         time: String::new(),
         timestamp_ms: Some(u64::from(event.timestamp().0)),
@@ -741,6 +862,29 @@ mod tests {
     fn badges() {
         assert_eq!(badge("#arbe"), "A");
         assert_eq!(badge(""), "");
+    }
+
+    #[test]
+    fn sender_names_fall_back_and_flag_duplicates() {
+        let (name, ambiguous, avatar) =
+            sender_identity(Some("Maya"), false, Some("mxc://a/b"), "@maya:example.org");
+        assert_eq!((name.as_str(), ambiguous, avatar.as_deref()), ("Maya", false, Some("mxc://a/b")));
+        let (name, ambiguous, avatar) = sender_identity(Some("Maya"), true, None, "@maya:example.org");
+        assert_eq!((name.as_str(), ambiguous, avatar), ("Maya", true, None));
+        let (name, ambiguous, avatar) = sender_identity(None, false, None, "@kumbel:matrix.org");
+        assert_eq!((name.as_str(), ambiguous, avatar), ("kumbel", false, None));
+        let (name, _, _) = sender_identity(Some("  "), true, None, "@kumbel:matrix.org");
+        assert_eq!(name, "kumbel");
+    }
+
+    #[test]
+    fn dm_rooms_borrow_the_other_members_avatar() {
+        assert_eq!(pick_room_avatar(None, true, Some("mxc://maya".into())), Some("mxc://maya".into()));
+        assert_eq!(
+            pick_room_avatar(Some("mxc://room".into()), true, Some("mxc://maya".into())),
+            Some("mxc://room".into())
+        );
+        assert_eq!(pick_room_avatar(None, false, Some("mxc://maya".into())), None);
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub struct Room {
     pub id: String,
     pub space_ids: Vec<String>,
     pub name: String,
+    /// The room's avatar, an mxc URI; for a direct message, the other person's.
+    pub avatar_url: Option<String>,
     pub unread: u32,
     pub encrypted: bool,
     pub is_dm: bool,
@@ -101,6 +103,12 @@ pub struct Message {
     pub id: String,
     pub room_id: String,
     pub sender: String,
+    /// The sender's display name in the room, or their localpart when they have none.
+    pub sender_name: String,
+    /// The sender's avatar, an mxc URI, when they have one.
+    pub sender_avatar: Option<String>,
+    /// Another member of the room has the same display name, so the ID belongs beside it.
+    pub sender_ambiguous: bool,
     pub body: String,
     /// Preformatted time, for messages without a timestamp.
     pub time: String,
@@ -131,6 +139,9 @@ impl Message {
 pub struct Snapshot {
     pub auth: AuthState,
     pub user_id: String,
+    /// The signed-in user's own display name and avatar.
+    pub user_name: String,
+    pub user_avatar: Option<String>,
     pub verify: VerifyState,
     pub debug_inspector: bool,
     pub spaces: Vec<Space>,
@@ -315,6 +326,9 @@ pub trait Backend {
 
 /// The GIF fake image messages show, so headless renders have a real image.
 pub const FAKE_GIF: &[u8] = include_bytes!("../assets/ship-it.gif");
+const FAKE_AVATAR_OSKAR: &[u8] = include_bytes!("../assets/avatar-oskar.png");
+const FAKE_AVATAR_MAYA: &[u8] = include_bytes!("../assets/avatar-maya.png");
+const FAKE_AVATAR_DESIGN: &[u8] = include_bytes!("../assets/avatar-design.png");
 
 pub struct FakeBackend {
     state: Snapshot,
@@ -333,6 +347,8 @@ impl FakeBackend {
         let state = Snapshot {
             auth: AuthState::SignedIn,
             user_id: "@oskar:matrix.org".into(),
+            user_name: "Oskar".into(),
+            user_avatar: Some("mxc://fake/avatar-oskar".into()),
             verify: VerifyState::NeedsUnlock,
             debug_inspector: false,
             spaces: vec![
@@ -341,15 +357,15 @@ impl FakeBackend {
             ],
             active_space: None,
             rooms: vec![
-                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), unread: 2, encrypted: true, is_dm: false, mentions: 0, preview: None },
-                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
-                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
-                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 2, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), avatar_url: Some("mxc://fake/avatar-maya".into()), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
+                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), avatar_url: None, unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
             ],
             invites: vec![Invite {
                 room_id: "r-rune".into(),
                 name: "#rune-ui".into(),
-                inviter: "@alex:matrix.org".into(),
+                inviter: "Alex Rivera".into(),
             }],
             active_room: Some("r-general".into()),
             messages: vec![
@@ -357,6 +373,7 @@ impl FakeBackend {
                     id: "m1".into(),
                     room_id: "r-general".into(),
                     sender: "@kumbel:matrix.org".into(),
+                    sender_name: "Kumbel Nilsen".into(),
                     body: "Sliding Sync keeps room switching instant even with hundreds of rooms.".into(),
                     time: "15:40".into(),
                     thread_root: None,
@@ -366,6 +383,8 @@ impl FakeBackend {
                     id: "m2".into(),
                     room_id: "r-general".into(),
                     sender: "@oskar:matrix.org".into(),
+                    sender_name: "Oskar".into(),
+                    sender_avatar: Some("mxc://fake/avatar-oskar".into()),
                     body: "Nice. Can we open **rooms** and *threads* in separate windows? See [the spec](https://spec.matrix.org).".into(),
                     time: "15:42".into(),
                     thread_root: None,
@@ -376,6 +395,7 @@ impl FakeBackend {
                     id: "m3".into(),
                     room_id: "r-general".into(),
                     sender: "@kumbel:matrix.org".into(),
+                    sender_name: "Kumbel Nilsen".into(),
                     body: "Yes, use Pop out at the top right.".into(),
                     time: "15:43".into(),
                     thread_root: Some("m2".into()),
@@ -385,6 +405,7 @@ impl FakeBackend {
                     id: "m5".into(),
                     room_id: "r-general".into(),
                     sender: "@kumbel:matrix.org".into(),
+                    sender_name: "Kumbel Nilsen".into(),
                     body: "ship it".into(),
                     time: "15:45".into(),
                     kind: MessageKind::Image {
@@ -399,6 +420,8 @@ impl FakeBackend {
                     id: "m4".into(),
                     room_id: "r-maya".into(),
                     sender: "@maya:matrix.org".into(),
+                    sender_name: "Maya".into(),
+                    sender_avatar: Some("mxc://fake/avatar-maya".into()),
                     body: "Did the new desktop client boot yet?".into(),
                     time: "15:10".into(),
                     thread_root: None,
@@ -408,7 +431,12 @@ impl FakeBackend {
             active_thread: Some("m2".into()),
             last_error: None,
         };
-        let media = HashMap::from([("mxc://fake/ship-it".to_owned(), Arc::from(FAKE_GIF))]);
+        let media = HashMap::from([
+            ("mxc://fake/ship-it".to_owned(), Arc::from(FAKE_GIF)),
+            ("mxc://fake/avatar-oskar".to_owned(), Arc::from(FAKE_AVATAR_OSKAR)),
+            ("mxc://fake/avatar-maya".to_owned(), Arc::from(FAKE_AVATAR_MAYA)),
+            ("mxc://fake/avatar-design".to_owned(), Arc::from(FAKE_AVATAR_DESIGN)),
+        ]);
         Self { state, next_msg: 10, media }
     }
 }
@@ -495,6 +523,7 @@ impl Backend for FakeBackend {
                         id: inv.room_id.clone(),
                         space_ids: self.state.active_space.clone().into_iter().collect(),
                         name: inv.name,
+                        avatar_url: None,
                         unread: 0,
                         encrypted: true,
                         is_dm: false,
@@ -518,6 +547,8 @@ impl Backend for FakeBackend {
                     id,
                     room_id,
                     sender: self.state.user_id.clone(),
+                    sender_name: self.state.user_name.clone(),
+                    sender_avatar: self.state.user_avatar.clone(),
                     body: trimmed.to_owned(),
                     time: "now".into(),
                     thread_root,
@@ -541,6 +572,8 @@ impl Backend for FakeBackend {
                     id,
                     room_id,
                     sender: self.state.user_id.clone(),
+                    sender_name: self.state.user_name.clone(),
+                    sender_avatar: self.state.user_avatar.clone(),
                     body,
                     time: "now".into(),
                     thread_root,
@@ -577,6 +610,7 @@ impl Backend for FakeBackend {
                     id: id.clone(),
                     space_ids: space_id.into_iter().collect(),
                     name: name.to_owned(),
+                    avatar_url: None,
                     unread: 0,
                     encrypted,
                     is_dm: false,

@@ -24,3 +24,4 @@
 - The live Matrix snapshot can lag a click or arrive after prefs load: save the desired Debug setting from `AppState` and reapply it on sign-in, not from the last snapshot.
 - The main row's columns come from `Columns::fit` on `Cx::window_size`: below ~960 pt an open thread replaces the room, below ~660 the rail and room list hide behind the top bar's Rooms toggle. The fake account opens with a thread, so narrow-size tests and snaps close it first (`--scene room`); read element sizes with `Runtime::elements()` rects.
 - `El::autofocus` only works inside a modal; focus a field that appears on a press with `tx.focus(key, false)` in that handler. An anchored popover whose anchor key isn't mounted simply doesn't draw.
+- Avatars reuse `media::Images` (`Images::get`), so `AppState::forget_account` clears them; room-header controls overflow easily at narrow widths, so keep the avatar+title group a shrinkable `min_w(0)` row or it covers the thread pane's buttons.
