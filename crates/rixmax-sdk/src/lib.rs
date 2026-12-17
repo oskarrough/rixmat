@@ -1,4 +1,18 @@
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
+
+mod matrix;
+pub use matrix::MatrixBackend;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum AuthState {
+    #[default]
+    SignedOut,
+    SigningIn { auth_url: String },
+    Restoring,
+    SignedIn,
+    Failed(String),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
@@ -27,8 +41,9 @@ impl Default for Features {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum VerifyState {
+    #[default]
     NeedsUnlock,
     ComparingEmojis(Vec<(String, String)>),
     Verified,
@@ -44,7 +59,7 @@ pub struct Space {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     pub id: String,
-    pub space_id: Option<String>,
+    pub space_ids: Vec<String>,
     pub name: String,
     pub unread: u32,
     pub encrypted: bool,
@@ -68,8 +83,9 @@ pub struct Message {
     pub thread_root: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
+    pub auth: AuthState,
     pub user_id: String,
     pub verify: VerifyState,
     pub features: Features,
@@ -88,7 +104,7 @@ impl Snapshot {
             .iter()
             .filter(|room| match &self.active_space {
                 None => true,
-                Some(space_id) => room.space_id.as_deref() == Some(space_id.as_str()),
+                Some(space_id) => room.space_ids.contains(space_id),
             })
             .collect()
     }
@@ -126,8 +142,12 @@ impl Snapshot {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Action {
+    SignIn { homeserver: String },
+    SignInPassword { homeserver: String, username: String, password: String },
+    CancelSignIn,
+    SignOut,
     SelectSpace(Option<String>),
     SelectRoom(String),
     OpenThread(Option<String>),
@@ -139,9 +159,37 @@ pub enum Action {
         thread_root: Option<String>,
     },
     StartEmojiVerify,
+    AcceptVerification,
+    CancelVerification,
+    MismatchEmojis,
     ConfirmEmojis,
     UnlockWithKey(String),
     ToggleFeature(Feature),
+}
+
+// Do not log recovery keys or message bodies, even in channel errors.
+impl std::fmt::Debug for Action {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SignIn { .. } => "SignIn",
+            Self::SignInPassword { .. } => "SignInPassword([redacted])",
+            Self::CancelSignIn { .. } => "CancelSignIn",
+            Self::SignOut { .. } => "SignOut",
+            Self::SelectSpace { .. } => "SelectSpace",
+            Self::SelectRoom { .. } => "SelectRoom",
+            Self::OpenThread { .. } => "OpenThread",
+            Self::AcceptInvite { .. } => "AcceptInvite",
+            Self::DeclineInvite { .. } => "DeclineInvite",
+            Self::SendMessage { .. } => "SendMessage",
+            Self::StartEmojiVerify { .. } => "StartEmojiVerify",
+            Self::AcceptVerification { .. } => "AcceptVerification",
+            Self::CancelVerification { .. } => "CancelVerification",
+            Self::MismatchEmojis { .. } => "MismatchEmojis",
+            Self::ConfirmEmojis { .. } => "ConfirmEmojis",
+            Self::UnlockWithKey { .. } => "UnlockWithKey([redacted])",
+            Self::ToggleFeature { .. } => "ToggleFeature",
+        })
+    }
 }
 
 pub trait Backend {
@@ -163,6 +211,7 @@ impl Default for FakeBackend {
 impl FakeBackend {
     pub fn new() -> Self {
         let state = Snapshot {
+            auth: AuthState::SignedIn,
             user_id: "@oskar:matrix.org".into(),
             verify: VerifyState::NeedsUnlock,
             features: Features::default(),
@@ -172,10 +221,10 @@ impl FakeBackend {
             ],
             active_space: None,
             rooms: vec![
-                Room { id: "r-general".into(), space_id: Some("s-arbe".into()), name: "#general".into(), unread: 2, encrypted: true, is_dm: false },
-                Room { id: "r-design".into(), space_id: Some("s-arbe".into()), name: "#design".into(), unread: 0, encrypted: true, is_dm: false },
-                Room { id: "r-maya".into(), space_id: Some("s-home".into()), name: "Maya".into(), unread: 1, encrypted: true, is_dm: true },
-                Room { id: "r-notes".into(), space_id: Some("s-home".into()), name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false },
+                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), unread: 2, encrypted: true, is_dm: false },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), unread: 0, encrypted: true, is_dm: false },
+                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), unread: 1, encrypted: true, is_dm: true },
+                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false },
             ],
             invites: vec![Invite {
                 room_id: "r-rune".into(),
@@ -230,6 +279,9 @@ impl Backend for FakeBackend {
 
     fn dispatch(&mut self, action: Action) {
         match action {
+            Action::SignIn { .. } | Action::SignInPassword { .. } => *self = Self::new(),
+            Action::CancelSignIn | Action::SignOut => self.state = Snapshot::default(),
+            Action::CancelVerification | Action::MismatchEmojis => self.state.verify = VerifyState::NeedsUnlock,
             Action::SelectSpace(space_id) => {
                 self.state.active_space = space_id;
                 let visible: Vec<String> = self
@@ -263,7 +315,7 @@ impl Backend for FakeBackend {
                     let inv = self.state.invites.remove(pos);
                     self.state.rooms.push(Room {
                         id: inv.room_id.clone(),
-                        space_id: self.state.active_space.clone(),
+                        space_ids: self.state.active_space.clone().into_iter().collect(),
                         name: inv.name,
                         unread: 0,
                         encrypted: true,
@@ -292,7 +344,7 @@ impl Backend for FakeBackend {
                     thread_root,
                 });
             }
-            Action::StartEmojiVerify => {
+            Action::StartEmojiVerify | Action::AcceptVerification => {
                 self.state.verify = VerifyState::ComparingEmojis(vec![
                     ("🐱".into(), "Cat".into()),
                     ("🧭".into(), "Compass".into()),
@@ -332,5 +384,31 @@ impl Backend for FakeBackend {
                 }
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn debug_redacts_secrets() {
+        let password = Action::SignInPassword {
+            homeserver: "localhost".into(), username: "test".into(), password: "secret".into(),
+        };
+        assert!(!format!("{password:?}").contains("secret"));
+        let action = Action::UnlockWithKey("secret".into());
+        assert_eq!(format!("{action:?}"), "UnlockWithKey([redacted])");
+    }
+
+    #[test]
+    fn fake_supports_multiple_spaces_and_sign_out() {
+        let mut fake = FakeBackend::new();
+        fake.state.rooms[0].space_ids.push("s-home".into());
+        fake.dispatch(Action::SelectSpace(Some("s-home".into())));
+        assert_eq!(fake.snapshot().visible_rooms().len(), 3);
+        fake.dispatch(Action::StartEmojiVerify);
+        assert!(matches!(fake.snapshot().verify, VerifyState::ComparingEmojis(v) if v.len() == 7));
+        fake.dispatch(Action::SignOut);
+        assert_eq!(fake.snapshot(), Snapshot::default());
     }
 }
