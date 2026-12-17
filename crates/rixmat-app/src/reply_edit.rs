@@ -41,6 +41,13 @@ struct Editing {
     text: TextEdit,
 }
 
+impl Respond {
+    /// Whether Escape has something here to drop: a waiting reply, an edit or a delete prompt.
+    pub fn holds(&self, surface: &str) -> bool {
+        self.replying.contains_key(surface) || self.editing.is_some() || self.deleting.is_some()
+    }
+}
+
 pub fn room_surface(room_id: &str) -> String {
     format!("room:{room_id}")
 }

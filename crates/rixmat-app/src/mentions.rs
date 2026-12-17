@@ -94,7 +94,6 @@ struct Candidate {
 }
 
 impl Completer {
-    #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }

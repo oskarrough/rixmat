@@ -182,7 +182,8 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
 pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
-    let feed = feed(s, &s.snap.timeline_messages(), false, None, s.snap.first_unread.as_deref(), t)
+    let new_line = s.snap.first_unread.as_deref().filter(|id| s.new_line_seen.as_deref() != Some(id));
+    let feed = feed(s, &s.snap.timeline_messages(), false, None, new_line, t)
         .px(t.feed_pad() - 6.0)
         .py(t.feed_pad() - 4.0);
 
@@ -203,6 +204,7 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
                 let surface = s.snap.active_room.as_deref().map(reply_edit::room_surface).unwrap_or_default();
                 s.composer_key(&surface, ev, tx)
             })
+            .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.escape(ev, tx))
             .on_submit(|s: &mut AppState, _| s.send_main());
     let send = pill_btn("send-main", "Send", true, t).on_press(|s: &mut AppState| s.send_main());
     let composer = composer(s, Draft::Room, input, lines, send, t);

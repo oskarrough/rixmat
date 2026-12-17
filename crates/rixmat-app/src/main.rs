@@ -30,7 +30,7 @@ mod theme;
 mod view;
 mod viewer;
 
-use keys::on_key;
+use keys::on_app_key;
 use rixmat_sdk::{AuthState, FakeBackend, MatrixBackend};
 use rune::{App, AppSpec};
 use state::AppState;
@@ -39,7 +39,7 @@ use view::view;
 fn spec() -> AppSpec<AppState> {
     AppSpec {
         scenes: scenes::SCENES,
-        on_key: Some(on_key),
+        on_key: Some(on_app_key),
         poll: Some(presence::poll),
         setup: Some(|s, waker| s.images = media::Images::new(waker)),
         min_size: Some((480.0, 400.0)),

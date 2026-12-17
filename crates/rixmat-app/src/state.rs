@@ -71,6 +71,8 @@ pub(crate) struct AppState {
     pub(crate) notifier: notify::Notifier,
     /// Whether the window has focus, so the open room doesn't notify.
     pub(crate) focused: bool,
+    /// The "New" line Escape dismissed, by the message it stood above.
+    pub(crate) new_line_seen: Option<String>,
 }
 
 impl Default for AppState {
@@ -128,6 +130,7 @@ impl AppState {
             popouts: Vec::new(),
             notifier: notify::Notifier::default(),
             focused: true,
+            new_line_seen: None,
         }
     }
 
@@ -355,6 +358,7 @@ impl AppState {
         self.links.hidden.clear();
         self.notifier = notify::Notifier::default();
         self.presence = crate::presence::Presence::default();
+        self.new_line_seen = None;
         self.popouts.drain(..).for_each(popout::Popout::close);
     }
 

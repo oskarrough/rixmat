@@ -50,6 +50,9 @@ pub enum Cmd {
     Settings,
     SignOut,
     NewRoom,
+    /// Alt-Up/Down: by how many rooms, and whether only to unread ones.
+    StepRoom(isize, bool),
+    MarkRead,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -166,6 +169,16 @@ pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
         Cmd::ToggleDebug,
     ));
     out.push(item(Group::Actions, "New room or space", "", Cmd::NewRoom));
+    let alt = if cfg!(target_os = "macos") { "⌥" } else { "Alt " };
+    for (label, keys, cmd) in [
+        ("Previous room", "↑", Cmd::StepRoom(-1, false)),
+        ("Next room", "↓", Cmd::StepRoom(1, false)),
+        ("Previous unread room", "⇧↑", Cmd::StepRoom(-1, true)),
+        ("Next unread room", "⇧↓", Cmd::StepRoom(1, true)),
+    ] {
+        out.push(item(Group::Actions, label, format!("{alt}{keys}"), cmd));
+    }
+    out.push(item(Group::Actions, "Mark room read", "Esc", Cmd::MarkRead));
     let mut themes = theme::presets();
     if !themes.iter().any(|t| t.name == active_theme.name) {
         themes.push(active_theme.clone());
@@ -267,6 +280,8 @@ impl AppState {
             Cmd::CopyTheme => tx.copy(self.theme.to_json()),
             Cmd::Settings => self.open_settings(),
             Cmd::SignOut => self.dispatch(Action::SignOut),
+            Cmd::StepRoom(by, unread) => self.step_room(by, unread),
+            Cmd::MarkRead => self.mark_room_read(),
             Cmd::NewRoom => {
                 self.creating = true;
                 tx.focus("new-name-input", true);
