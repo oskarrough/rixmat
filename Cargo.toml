@@ -11,4 +11,17 @@ edition = "2024"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
 rixmax-sdk = { path = "crates/rixmax-sdk" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -2,6 +2,8 @@
 //! `scripts/dev-server.sh start`
 //! `scripts/dev-server.sh user alice secret123 && scripts/dev-server.sh user bob secret123`
 //! `XDG_DATA_HOME=$(mktemp -d) cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1`
+//! Sessions go to the system keyring; without one, add `RIXMAX_INSECURE_SESSION_FILE=1`.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rixmax_sdk::{Action, AuthState, Backend, Feature, MatrixBackend, Message, Snapshot};
 use std::{

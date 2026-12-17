@@ -1,3 +1,4 @@
+mod keyring_store;
 mod loopback;
 mod session;
 mod sync_views;
@@ -16,6 +17,7 @@ use matrix_sdk::{
     utils::UrlOrQuery,
 };
 use matrix_sdk_ui::sync_service::SyncService;
+use keyring_store::Secrets;
 use session::Session;
 use std::{
     path::{Path, PathBuf},
@@ -116,10 +118,14 @@ impl Actor {
         if lock.try_lock().is_err() {
             return self.auth(AuthState::Failed("Data directory already in use".into()));
         }
-        let mut next = restore(&dir).await;
+        let secrets = match keyring_store::open(&dir) {
+            Ok(secrets) => secrets,
+            Err(e) => return self.auth(AuthState::Failed(format!("{e:#}"))),
+        };
+        let mut next = restore(&dir, &secrets).await;
         loop {
             let result = match next {
-                Ok(Some(client)) => self.signed_in(&dir, client).await,
+                Ok(Some(client)) => self.signed_in(&dir, &secrets, client).await,
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
             };
@@ -131,7 +137,7 @@ impl Actor {
                 match self.rx.recv().await {
                     None => return,
                     Some(Action::SignIn { homeserver }) => {
-                        break self.login(&dir, &homeserver, None).await;
+                        break self.login(&dir, &secrets, &homeserver, None).await;
                     }
                     Some(Action::SignInPassword {
                         homeserver,
@@ -139,10 +145,10 @@ impl Actor {
                         password,
                     }) => {
                         break self
-                            .login(&dir, &homeserver, Some((username, password)))
+                            .login(&dir, &secrets, &homeserver, Some((username, password)))
                             .await;
                     }
-                    Some(Action::SignOut) => break session::clear(&dir).map(|_| None),
+                    Some(Action::SignOut) => break session::clear(&dir, &*secrets).map(|_| None),
                     _ => (),
                 }
             };
@@ -152,12 +158,13 @@ impl Actor {
     async fn login(
         &mut self,
         dir: &Path,
+        secrets: &Secrets,
         homeserver: &str,
         password: Option<(String, String)>,
     ) -> Result<Option<Client>> {
         // Only reachable while signed out, so any saved session failed to restore:
         // replace it rather than leave the user unable to sign in again.
-        session::clear(dir)?;
+        session::clear(dir, &**secrets)?;
         let passphrase = format!(
             "{:032x}{:032x}",
             rand::random::<u128>(),
@@ -226,8 +233,8 @@ impl Actor {
                     .await
                     .context("Browser sign-in failed")?;
             }
-            Session::save(dir, &client, &passphrase).context("Cannot save session")?;
-            Session::callbacks(dir, &client, passphrase)?;
+            Session::save(&**secrets, &client, &passphrase).context("Cannot save session")?;
+            Session::callbacks(secrets, &client, passphrase)?;
             Ok(client)
         };
         let result = interruptible(&mut self.rx, login).await;
@@ -239,7 +246,7 @@ impl Actor {
         result
     }
 
-    async fn signed_in(&mut self, dir: &Path, client: Client) -> Result<()> {
+    async fn signed_in(&mut self, dir: &Path, secrets: &Secrets, client: Client) -> Result<()> {
         let sync = SyncService::builder(client.clone())
             .build()
             .await
@@ -281,7 +288,7 @@ impl Actor {
         }
         let _ = timeout(Duration::from_secs(5), client.logout()).await;
         drop(client);
-        session::clear(dir)
+        session::clear(dir, &**secrets)
     }
 }
 
@@ -341,8 +348,8 @@ fn builder(dir: &Path, key: &str) -> matrix_sdk::ClientBuilder {
         })
 }
 
-async fn restore(dir: &Path) -> Result<Option<Client>> {
-    let Some(saved) = Session::load(dir).context("Cannot read saved session")? else {
+async fn restore(dir: &Path, secrets: &Secrets) -> Result<Option<Client>> {
+    let Some(saved) = Session::load(&**secrets).context("Cannot read saved session")? else {
         return Ok(None);
     };
     let client = builder(dir, &saved.passphrase)
@@ -350,7 +357,7 @@ async fn restore(dir: &Path) -> Result<Option<Client>> {
         .build()
         .await
         .context("Cannot open saved store")?;
-    Session::callbacks(dir, &client, saved.passphrase)?;
+    Session::callbacks(secrets, &client, saved.passphrase)?;
     client
         .restore_session(saved.auth)
         .await

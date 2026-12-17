@@ -74,6 +74,10 @@ pub struct Room {
     pub unread: u32,
     pub encrypted: bool,
     pub is_dm: bool,
+    /// Unread messages that mention the user.
+    pub mentions: u32,
+    /// Text of the latest message, when known.
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -338,10 +342,10 @@ impl FakeBackend {
             ],
             active_space: None,
             rooms: vec![
-                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), unread: 2, encrypted: true, is_dm: false },
-                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), unread: 0, encrypted: true, is_dm: false },
-                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), unread: 1, encrypted: true, is_dm: true },
-                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false },
+                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), unread: 2, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
+                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
             ],
             invites: vec![Invite {
                 room_id: "r-rune".into(),
@@ -495,6 +499,8 @@ impl Backend for FakeBackend {
                         unread: 0,
                         encrypted: true,
                         is_dm: false,
+                        mentions: 0,
+                        preview: None,
                     });
                     self.state.active_room = Some(inv.room_id);
                     self.state.active_thread = None;
@@ -578,6 +584,8 @@ impl Backend for FakeBackend {
                     unread: 0,
                     encrypted,
                     is_dm: false,
+                    mentions: 0,
+                    preview: None,
                 });
                 self.state.active_room = Some(id);
                 self.state.active_thread = None;

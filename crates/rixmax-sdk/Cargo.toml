@@ -16,3 +16,12 @@ tracing = "0.1"
 tempfile = "3"
 futures-util = "0.3"
 mime = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+
+[lints]
+workspace = true

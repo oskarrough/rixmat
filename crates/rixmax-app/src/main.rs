@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod gif_picker;
+mod notify;
 mod signin;
 
 use gif_picker::GifPicker;
@@ -34,6 +35,9 @@ struct AppState {
     error: Option<String>,
     /// Lets background work reach the UI; `None` with fake data.
     handle: Option<AppHandle<AppState>>,
+    notifier: notify::Notifier,
+    /// Whether the window has focus, so the open room doesn't notify.
+    focused: bool,
 }
 
 impl Default for AppState {
@@ -59,6 +63,8 @@ impl AppState {
             gifs: GifPicker::Closed,
             error: None,
             handle: None,
+            notifier: notify::Notifier::default(),
+            focused: true,
         }
     }
 
@@ -110,6 +116,10 @@ impl AppState {
 
     fn refresh(&mut self) {
         self.snap = self.backend.snapshot();
+        let notes = self.notifier.diff(&self.snap, self.focused);
+        if self.handle.is_some() {
+            notify::post(notes);
+        }
     }
 
     fn dispatch(&mut self, action: Action) {
@@ -881,16 +891,22 @@ fn use_fake() -> bool {
 }
 
 fn main() {
-    let app = App::new(spec());
+    let app = App::new(spec()).on_focus(|s, focused, _| s.focused = focused);
     if use_fake() {
         return app.run();
     }
     let handle = app.handle();
+    notify::on_click(handle.clone());
     app.init(move || {
         let ui = handle.clone();
-        let backend = MatrixBackend::new(move || ui.update(|s: &mut AppState, _| s.refresh()))
-            .expect("start the Matrix backend thread");
-        AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) }
+        match MatrixBackend::new(move || ui.update(|s: &mut AppState, _| s.refresh())) {
+            Ok(backend) => AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) },
+            Err(e) => {
+                let mut state = AppState::new(Box::new(FakeBackend::new()));
+                state.snap.auth = AuthState::Failed(format!("Cannot start the Matrix backend: {e}"));
+                state
+            }
+        }
     })
     .run();
 }

@@ -119,7 +119,10 @@ impl Views {
 
     pub(super) async fn next(&mut self) -> Update {
         // `self.tx` keeps the channel open, so this never ends.
-        self.rx.recv().await.expect("views hold their own sender")
+        match self.rx.recv().await {
+            Some(update) => update,
+            None => std::future::pending().await,
+        }
     }
 
     pub(super) async fn apply(&mut self, update: Update, state: &mut Snapshot) {
@@ -429,6 +432,8 @@ impl Views {
                             unread: u32::try_from(room.num_unread_messages()).unwrap_or(u32::MAX),
                             encrypted: room.encryption_state().is_encrypted(),
                             is_dm: room.is_direct().await.unwrap_or(false),
+                            mentions: u32::try_from(room.num_unread_mentions()).unwrap_or(u32::MAX),
+                            preview: preview(room).await,
                         });
                     }
                 }
@@ -697,6 +702,16 @@ fn pretty_json(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .and_then(|v| serde_json::to_string_pretty(&v))
         .unwrap_or_else(|_| json.to_owned())
+}
+
+/// The body of the room's latest message from someone else, for a notification.
+async fn preview(room: &matrix_sdk::Room) -> Option<String> {
+    let matrix_sdk_ui::timeline::LatestEventValue::Remote { is_own: false, content, .. } = room.latest_event().await
+    else {
+        return None;
+    };
+    let body = content.as_message()?.body();
+    Some(body.chars().take(140).collect())
 }
 
 #[cfg(test)]
