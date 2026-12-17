@@ -1,7 +1,8 @@
 use crate::gif_picker::Composer;
+use crate::mentions::Field;
 use crate::state::AppState;
 use crate::{reactions, reply_edit, settings, theme};
-use rixmat_sdk::{Action, AuthState, Person};
+use rixmat_sdk::{Action, AuthState, Person, mentions};
 
 /// A `--scene` name and how it sets the app up.
 type Scene = (&'static str, fn(&mut AppState));
@@ -58,6 +59,8 @@ pub(crate) const SCENES: &[Scene] = &[
         s.gif_draft_changed(Composer::Main);
         s.gifs.select(5);
     }),
+    ("mentions", |s| mention_scene(s, false)),
+    ("mentions-paper", |s| mention_scene(s, true)),
     ("viewer", viewer),
     ("viewer-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
@@ -204,6 +207,23 @@ fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {
     } else {
         rune::scene_hover(format!("msg-{id}"));
     }
+}
+
+/// A sent mention of someone else under one of the user, and the popover over a draft that
+/// already holds a pill.
+fn mention_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.dispatch(Action::OpenThread(None));
+    if let Some(room_id) = s.snap.active_room.clone() {
+        let body =
+            format!("Signed, {} has the notes.", mentions::link("@Kumbel Nilsen", "@kumbel:matrix.org"));
+        s.dispatch(Action::SendMessage { room_id, body, thread_root: None });
+    }
+    s.draft.insert_pill("@maya:matrix.org", "@Maya");
+    s.draft.insert(" and @a");
+    s.mention_draft_changed(Field::Main);
 }
 
 fn viewer(s: &mut AppState) {

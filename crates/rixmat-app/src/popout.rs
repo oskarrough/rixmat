@@ -107,7 +107,7 @@ impl AppState {
         let Some(p) = self.popouts.iter_mut().find(|p| p.key == key) else {
             return;
         };
-        let body = p.draft.text.clone();
+        let body = crate::mentions::outgoing(&p.draft);
         if body.trim().is_empty() {
             return;
         }
@@ -170,6 +170,8 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     let edit_key = key.to_owned();
     let key_key = key.to_owned();
     let change_key = key.to_owned();
+    let field = crate::mentions::Field::Popout(key.to_owned());
+    let key_field = field.clone();
     let placeholder = match p.target {
         Target::Room(_) => format!("Message {}", s.popout_title(&p.target)),
         Target::Thread { .. } => "Reply in thread".into(),
@@ -179,6 +181,9 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
             s.popouts.iter_mut().find(|p| p.key == edit_key).map(|p| &mut p.draft)
         })
         .on_input_key(move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.mention_key(key_field.clone(), ev, tx)
+        })
+        .chain_on_input_key(move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
             s.composer_key(&key_key, ev, tx)
         })
         .on_input_change(move |s: &mut AppState, tx: &mut Tx| {
@@ -187,6 +192,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
                 popout.filter(|p| p.target.thread_root().is_none()).map(|p| p.target.room_id().to_owned());
             let has_text = popout.is_some_and(|p| !p.draft.text.trim().is_empty());
             s.typing_changed(room, has_text, tx);
+            s.mention_draft_changed(field.clone());
         })
         .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key));
     let send =
@@ -237,6 +243,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         .children(crate::reply_edit::strip(s, key, "popout-composer", t))
         .children(draft.hint(s, t))
         .child(composer)
+        .children(crate::mentions::popover(s, Some(key), t))
         .children(crate::reactions::popover(s, Some(key), t))
         .children(crate::menus::overlay(s, Some(key), t));
     draft.drop_target(s, root)

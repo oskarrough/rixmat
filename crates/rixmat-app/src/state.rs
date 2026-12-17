@@ -3,7 +3,7 @@ use crate::attachments::{Draft, Files};
 use crate::gif_picker::{Composer, GifPicker};
 use crate::theme::{self, Density, ThemeDoc};
 use crate::view::members::Panel;
-use crate::{media, notify, palette, popout, prefs, reactions, reply_edit, settings, signin};
+use crate::{media, mentions, notify, palette, popout, prefs, reactions, reply_edit, settings, signin};
 use rixmat_sdk::{Action, AuthState, Backend, FakeBackend, Snapshot, gif::parse_gif_command};
 use rune::{AppHandle, TextEdit};
 use std::collections::HashMap;
@@ -34,6 +34,7 @@ pub(crate) struct AppState {
     /// Message whose raw event the debug inspector shows.
     pub(crate) inspected: Option<String>,
     pub(crate) gifs: GifPicker,
+    pub(crate) mentions: mentions::Completer,
     pub(crate) files: Files,
     pub(crate) emoji: Option<reactions::Picker>,
     /// Waiting replies, the message being edited and the delete prompt.
@@ -95,6 +96,7 @@ impl AppState {
             new_encrypted: true,
             inspected: None,
             gifs: GifPicker::default(),
+            mentions: mentions::Completer::default(),
             files: Files::default(),
             emoji: None,
             respond: reply_edit::Respond::default(),
@@ -282,11 +284,13 @@ impl AppState {
             }
             swap_draft(&mut self.drafts, &mut self.draft, room_before, self.snap.active_room.as_ref());
             self.gif_draft_changed(Composer::Main);
+            self.mention_draft_changed(mentions::Field::Main);
         }
         if self.snap.active_thread != thread_before {
             let next = self.snap.active_thread.as_ref();
             swap_draft(&mut self.thread_drafts, &mut self.thread_draft, thread_before, next);
             self.gif_draft_changed(Composer::Thread);
+            self.mention_draft_changed(mentions::Field::Thread);
         }
         self.viewers.retain(|_, v| v.message(&self.snap).is_some());
         self.finish_saves();
@@ -320,6 +324,7 @@ impl AppState {
         self.nav_open = false;
         self.inspected = None;
         self.gifs = GifPicker::default();
+        self.mentions = mentions::Completer::default();
         self.files.clear();
         self.emoji = None;
         self.forget_responses();
@@ -352,7 +357,7 @@ impl AppState {
         let Some(room_id) = self.snap.active_room.clone() else {
             return;
         };
-        let body = self.draft.text.clone();
+        let body = mentions::outgoing(&self.draft);
         if body.trim().is_empty() {
             return;
         }
@@ -372,7 +377,7 @@ impl AppState {
         else {
             return;
         };
-        let body = self.thread_draft.text.clone();
+        let body = mentions::outgoing(&self.thread_draft);
         if body.trim().is_empty() {
             return;
         }

@@ -3,6 +3,7 @@
 
 pub mod gif;
 mod matrix;
+pub mod mentions;
 mod rooms;
 pub use matrix::MatrixBackend;
 pub use rooms::{Member, Role, RoomDetails};
@@ -128,7 +129,8 @@ pub struct ReplyTo {
 
 /// A message's first line, cut to fit a one-line quote.
 pub fn excerpt(body: &str) -> String {
-    let line = body.trim().lines().next().unwrap_or_default();
+    let plain = mentions::outgoing(body).body;
+    let line = plain.trim().lines().next().unwrap_or_default();
     let mut out: String = line.chars().take(80).collect();
     if out.len() < line.len() {
         out.push('…');
@@ -169,6 +171,8 @@ pub struct Message {
     /// Its sender replaced the text since sending it.
     pub edited: bool,
     pub reply_to: Option<ReplyTo>,
+    /// It mentions the user, by name or `@room`, as their push rules decide.
+    pub highlighted: bool,
 }
 
 impl Message {
@@ -469,7 +473,7 @@ impl FakeBackend {
             active_space: None,
             rooms: vec![
                 Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
-                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 1, encrypted: true, is_dm: false, mentions: 1, preview: None },
                 Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), avatar_url: Some("mxc://fake/avatar-maya".into()), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
                 Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), avatar_url: None, unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
             ],
@@ -547,7 +551,16 @@ impl FakeBackend {
                 },
                 fake_msg("m6", "@kumbel:matrix.org", "Kumbel Nilsen", fake_at(0, 9, 13), "Tagged the release, notes are up."),
                 fake_msg("m7", "@kumbel:matrix.org", "Kumbel Nilsen", fake_at(0, 9, 15), "Popouts and reactions made it in."),
-                fake_msg("m8", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 31), "Trying it on Windows now."),
+                Message {
+                    room_id: "r-design".into(),
+                    sender_avatar: Some("mxc://fake/avatar-maya".into()),
+                    highlighted: true,
+                    ..fake_msg("d1", "@maya:matrix.org", "Maya", fake_at(0, 11, 5), "[@Oskar](https://matrix.to/#/@oskar:matrix.org) the new icons are in Figma.")
+                },
+                Message {
+                    highlighted: true,
+                    ..fake_msg("m8", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 31), "Trying it on Windows now, [@Oskar](https://matrix.to/#/@oskar:matrix.org) is the installer signed?")
+                },
                 fake_msg("m9", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 32), "Popouts work, and the emoji picker is lovely."),
             ],
             active_thread: Some("m2".into()),
@@ -804,6 +817,7 @@ impl Backend for FakeBackend {
             Action::MarkRead { room_id, .. } => {
                 if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
                     room.unread = 0;
+                    room.mentions = 0;
                     room.mentions = 0;
                 }
             }

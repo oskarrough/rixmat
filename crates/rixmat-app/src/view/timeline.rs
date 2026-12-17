@@ -5,6 +5,7 @@ use super::widgets::{error_bar, pill_btn, verification_notice};
 use crate::attachments::Draft;
 use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
+use crate::mentions::Field;
 use crate::state::AppState;
 use crate::theme::BASE_TEXT_SIZE;
 use crate::{media, menus, reactions, reply_edit, theme::Colors};
@@ -114,6 +115,17 @@ pub(crate) fn message_row(
             });
     }
 
+    if m.highlighted && !inspected {
+        card = card.fill(t.accent.alpha(0.08)).child(
+            el().key(format!("mention-edge-{}", m.id)).w(2.0).radius(1.0).fill(t.accent).pin(
+                Some(0.0),
+                Some(2.0),
+                None,
+                Some(2.0),
+            ),
+        );
+    }
+
     // Until the server acknowledges it, there is no event to react to or reply under.
     if !m.acknowledged() {
         return card;
@@ -166,10 +178,14 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             .on_edit(|s: &mut AppState| &mut s.draft)
             .on_input_change(|s: &mut AppState, tx: &mut Tx| {
                 s.gif_draft_changed(Composer::Main);
+                s.mention_draft_changed(Field::Main);
                 let room = s.snap.active_room.clone();
                 s.typing_changed(room, !s.draft.text.trim().is_empty(), tx);
             })
             .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Main, ev, tx))
+            .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                s.mention_key(Field::Main, ev, tx)
+            })
             .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
                 let surface = s.snap.active_room.as_deref().map(reply_edit::room_surface).unwrap_or_default();
                 s.composer_key(&surface, ev, tx)
@@ -285,6 +301,15 @@ mod tests {
         assert!(rt.find("msg-m1/avatar-@kumbel:matrix.org").is_some());
         assert!(rt.find("avatar-mxc://fake/avatar-oskar").is_none(), "avatars are keyed by Matrix ID");
         assert!(rt.find("avatar-@oskar:matrix.org").is_some());
+    }
+
+    #[test]
+    fn a_mention_of_you_marks_its_row_and_shows_a_name_not_a_link() {
+        let rt = rt();
+        assert!(rt.find("mention-edge-m8").is_some() && rt.find("mention-edge-m9").is_none());
+        let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(texts.iter().any(|t| t.starts_with("Trying it") && t.contains("@Oskar")), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.contains("matrix.to")), "{texts:?}");
     }
 
     #[test]

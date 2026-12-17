@@ -7,6 +7,7 @@ mod fake_gif;
 mod gif_picker;
 mod keys;
 mod media;
+mod mentions;
 mod menus;
 mod notify;
 mod palette;

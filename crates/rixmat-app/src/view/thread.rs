@@ -4,6 +4,7 @@ use super::feed::feed;
 use super::widgets::pill_btn;
 use crate::attachments::Draft;
 use crate::gif_picker::Composer;
+use crate::mentions::Field;
 use crate::state::AppState;
 use crate::{popout, reply_edit, theme::Colors};
 use rixmat_sdk::Action;
@@ -41,8 +42,14 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
 
     let input = composer_input(&s.thread_draft, "thread-input", "Thread reply", "Reply in thread".into(), t)
         .on_edit(|s: &mut AppState| &mut s.thread_draft)
-        .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Thread))
+        .on_input_change(|s: &mut AppState, _: &mut Tx| {
+            s.gif_draft_changed(Composer::Thread);
+            s.mention_draft_changed(Field::Thread);
+        })
         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Thread, ev, tx))
+        .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            s.mention_key(Field::Thread, ev, tx)
+        })
         .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
             let surface = s.snap.active_thread.as_deref().map(reply_edit::thread_surface).unwrap_or_default();
             s.composer_key(&surface, ev, tx)

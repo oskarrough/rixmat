@@ -8,7 +8,7 @@ mod details;
 
 use super::media::MediaStore;
 use crate::{
-    Action, Invite, Message, MessageKind, Person, Reaction, ReplyTo, Room, Snapshot, Space, excerpt,
+    Action, Invite, Message, MessageKind, Person, Reaction, ReplyTo, Room, Snapshot, Space, excerpt, mentions,
 };
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -26,13 +26,13 @@ use matrix_sdk::{
             },
         },
         events::{
-            InitialStateEvent,
+            InitialStateEvent, Mentions,
             room::{
                 MediaSource,
                 encryption::RoomEncryptionEventContent,
                 message::{
-                    MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
-                    TextMessageEventContent,
+                    MessageFormat, MessageType, RoomMessageEventContent,
+                    RoomMessageEventContentWithoutRelation, TextMessageEventContent,
                 },
             },
             space::{child::SpaceChildEventContent, parent::SpaceParentEventContent},
@@ -330,7 +330,7 @@ impl Views {
                 let timeline = self.timeline_for(&room_id, thread_root.as_deref());
                 self.spawn(async move |client, _| {
                     let timeline = timeline.get(&client).await?;
-                    timeline.send(RoomMessageEventContent::text_plain(body).into()).await?;
+                    timeline.send(RoomMessageEventContent::from(message_content(&body)?).into()).await?;
                     Ok(())
                 });
             }
@@ -370,7 +370,7 @@ impl Views {
                 let timeline = self.timeline_for(&room_id, thread_root.as_deref());
                 self.spawn(async move |client, _| {
                     let timeline = timeline.get(&client).await?;
-                    let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+                    let content = message_content(&body)?;
                     timeline.send_reply(content, OwnedEventId::try_from(in_reply_to)?).await?;
                     Ok(())
                 });
@@ -383,7 +383,7 @@ impl Views {
                 let candidates = self.open_timelines(&room_id);
                 self.spawn(async move |_, _| {
                     let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
-                    let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+                    let content = message_content(&body)?;
                     for timeline in candidates {
                         let edit = EditedContent::RoomMessage(content.clone());
                         if timeline.edit(&id, edit).await.is_ok() {
@@ -970,7 +970,10 @@ fn project(
     let event = item.as_event()?;
     let msglike = event.content().as_msglike()?;
     let id = event_id(event)?;
-    let body = text_of(&msglike.kind);
+    let body = match &msglike.kind {
+        MsgLikeKind::Message(m) => linked_body(m.msgtype()),
+        other => text_of(other),
+    };
     let kind = match &msglike.kind {
         MsgLikeKind::Message(m) => message_kind(m.msgtype(), media),
         MsgLikeKind::Redacted => MessageKind::Redacted,
@@ -1038,6 +1041,7 @@ fn project(
         },
         edited,
         reply_to: msglike.in_reply_to.as_ref().map(reply_to),
+        highlighted: event.is_highlighted(),
     })
 }
 
@@ -1079,6 +1083,37 @@ fn reply_to(details: &InReplyToDetails) -> ReplyTo {
         _ => (String::new(), String::new()),
     };
     ReplyTo { event_id: details.event_id.to_string(), sender_name, excerpt }
+}
+
+/// A message's text with the people its HTML links to as mention links.
+fn linked_body(msgtype: &MessageType) -> String {
+    let formatted = match msgtype {
+        MessageType::Text(c) => c.formatted.as_ref(),
+        MessageType::Notice(c) => c.formatted.as_ref(),
+        MessageType::Emote(c) => c.formatted.as_ref(),
+        _ => None,
+    };
+    match formatted.filter(|f| f.format == MessageFormat::Html) {
+        Some(f) => mentions::linked_body(msgtype.body(), &f.body),
+        None => msgtype.body().to_owned(),
+    }
+}
+
+/// A text message, with `m.mentions` and an HTML body when it mentions anyone.
+fn message_content(body: &str) -> Result<RoomMessageEventContentWithoutRelation> {
+    let out = mentions::outgoing(body);
+    let content = match out.html {
+        Some(html) => RoomMessageEventContentWithoutRelation::text_html(out.body, html),
+        None => RoomMessageEventContentWithoutRelation::text_plain(out.body),
+    };
+    if out.user_ids.is_empty() && !out.room {
+        return Ok(content);
+    }
+    let mut tagged = Mentions::with_user_ids(
+        out.user_ids.iter().map(|id| UserId::parse(id.as_str())).collect::<Result<Vec<_>, _>>()?,
+    );
+    tagged.room = out.room;
+    Ok(content.add_mentions(tagged))
 }
 
 fn text_of(kind: &MsgLikeKind) -> String {

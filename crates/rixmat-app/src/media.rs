@@ -3,9 +3,9 @@
 
 use crate::state::AppState;
 use crate::theme::Colors;
-use rixmat_sdk::{Backend, Media, Message, MessageKind};
+use rixmat_sdk::{Backend, Media, Message, MessageKind, mentions};
 use rune::tok::radius;
-use rune::{Color, El, Image, ImageCache, LocalTime, TextStyle, Waker, col, el, text};
+use rune::{Color, El, Image, ImageCache, LocalTime, PillStyle, TextStyle, Waker, col, el, text};
 use rune_kit::{Kit, Markdown, MarkdownStyle, PaletteSeed};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
@@ -76,7 +76,7 @@ pub fn body(s: &AppState, m: &Message, t: Colors) -> El {
         MessageKind::File { mxc_url, filename, size } => {
             crate::attachments::file_row(s, m, mxc_url, filename, *size, t)
         }
-        _ => markdown(&m.body, t),
+        _ => markdown(&m.body, &s.snap.user_id, t),
     }
 }
 
@@ -141,8 +141,9 @@ fn fit((w, h): (f32, f32)) -> (f32, f32) {
 type StyleKey = ([Color; 3], u8);
 
 /// Markdown in the active theme: rune-kit's kit derived from the same three colours the rest of
-/// the window uses, with the app's tighter body text. Cached for the last colours seen.
-fn markdown(src: &str, t: Colors) -> El {
+/// the window uses, with the app's tighter body text. Cached for the last colours seen. Mention
+/// links draw as soft pills, accent-tinted when they mention `me`.
+fn markdown(src: &str, me: &str, t: Colors) -> El {
     thread_local! {
         static STYLE: RefCell<Option<(StyleKey, Rc<MarkdownStyle>)>> = const { RefCell::new(None) };
     }
@@ -167,11 +168,18 @@ fn markdown(src: &str, t: Colors) -> El {
     });
     // Selectable, but not a selection of its own: the timeline is the one group.
     // A typed line break is a line break, not CommonMark's space.
+    let (me, mine, theirs) = (me.to_owned(), t.accent.alpha(0.22), t.text.alpha(0.09));
+    let pill_key = (me.clone(), mine, theirs);
     Markdown::new(src)
         .selectable(true)
         .hard_breaks(true)
+        .link_pill(move |url| {
+            let user = mentions::linked_user(url)?;
+            Some((PillStyle::new().bg(if user == me { mine } else { theirs }).radius(radius::SM), None))
+        })
+        .link_pill_key(pill_key)
         .on_link_tx(|_: &mut AppState, url: &str, tx: &mut rune::Tx| {
-            if is_safe_link(url) {
+            if is_safe_link(url) && mentions::linked_user(url).is_none() {
                 let _ = tx.open_url(url);
             }
         })

@@ -2,7 +2,7 @@ use super::widgets::{field, pill_btn};
 use super::{RAIL_W, SIDEBAR_W, members};
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
-use crate::{menus, theme::Colors};
+use crate::{menus, theme::Colors, theme::contrast};
 use rixmat_sdk::Action;
 use rune::tok::radius;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, spacer, text};
@@ -128,7 +128,18 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
             ))
             .child(text(room.name.clone()).font(t.body()).color(t.text).grow(1.0).truncate());
         r = menus::room(r, &room.id);
-        if room.unread > 0 {
+        if room.mentions > 0 {
+            // A mention outranks plain unread: the danger fill, and an @ beside the count.
+            let ink = if contrast(t.bg, t.danger) >= contrast(t.text, t.danger) { t.bg } else { t.text };
+            r = r.child(
+                el().key(format!("mentions-{}", room.id))
+                    .px(6.0)
+                    .py(2.0)
+                    .radius(9.0)
+                    .fill(t.danger)
+                    .child(text(format!("@{}", room.mentions)).font(t.label()).color(ink)),
+            );
+        } else if room.unread > 0 {
             r = r.child(
                 el().px(6.0)
                     .py(2.0)
@@ -265,6 +276,17 @@ mod tests {
         rt.click("send-main");
         assert_eq!(rt.state.snap.timeline_messages().len(), before + 1);
         assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn a_room_that_mentions_you_shows_it_in_its_badge() {
+        let mut rt = app_rt();
+        let badge = rt.elements().into_iter().find(|e| e.text.as_deref() == Some("@1"));
+        assert!(badge.is_some() && rt.find("mentions-r-design").is_some());
+        assert!(rt.find("mentions-r-maya").is_none(), "plain unread keeps its own badge");
+        rt.click("room-r-design");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("mentions-r-design").is_none(), "read now");
     }
 
     #[test]

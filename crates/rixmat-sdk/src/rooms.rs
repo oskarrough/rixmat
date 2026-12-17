@@ -25,6 +25,8 @@ pub struct RoomDetails {
     pub topic: String,
     pub can_rename: bool,
     pub can_set_topic: bool,
+    /// The user may notify everyone with `@room`.
+    pub can_mention_room: bool,
     pub members: Arc<[Member]>,
 }
 
@@ -55,6 +57,7 @@ pub(super) fn empty_room() -> RoomDetails {
     RoomDetails {
         can_rename: true,
         can_set_topic: true,
+        can_mention_room: true,
         members: [sample("oskar", "Oskar", Role::Admin)].into(),
         ..Default::default()
     }

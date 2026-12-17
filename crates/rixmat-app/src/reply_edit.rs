@@ -137,7 +137,7 @@ impl AppState {
         let Some(m) = self.message(id).filter(|m| can_edit(self, m)) else {
             return false;
         };
-        let text = TextEdit::new(m.body.clone());
+        let text = crate::mentions::editable(&m.body);
         let (id, room_id) = (m.id.clone(), m.room_id.clone());
         self.respond.editing = Some(Editing { id, room_id, surface: surface.to_owned(), text });
         true
@@ -153,7 +153,7 @@ impl AppState {
         let Some(e) = &self.respond.editing else {
             return;
         };
-        let body = e.text.text.trim().to_owned();
+        let body = crate::mentions::outgoing(&e.text).trim().to_owned();
         if body.is_empty() {
             return;
         }

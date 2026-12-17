@@ -11,7 +11,7 @@ pub(crate) mod widgets;
 
 use crate::attachments::Draft;
 use crate::state::AppState;
-use crate::{gif_picker, keys::on_key, menus, palette, reactions, settings, signin};
+use crate::{gif_picker, keys::on_key, mentions, menus, palette, reactions, settings, signin};
 use composer::composer_lines;
 use rixmat_sdk::AuthState;
 use rune::{Cx, El, Spring, col, hairline, row};
@@ -99,6 +99,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(hairline(t.card_border))
         .child(main)
         .children(gif_picker::popover(s, t))
+        .children(mentions::popover(s, None, t))
         .children(reactions::popover(s, None, t))
         .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))

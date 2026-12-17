@@ -102,6 +102,7 @@ async fn details(room: &Room) -> matrix_sdk::Result<RoomDetails> {
         topic: room.topic().unwrap_or_default(),
         can_rename: me.is_some_and(|m| m.can_send_state(StateEventType::RoomName)),
         can_set_topic: me.is_some_and(|m| m.can_send_state(StateEventType::RoomTopic)),
+        can_mention_room: me.is_some_and(|m| m.can_trigger_room_notification()),
         members: roster.into(),
     })
 }

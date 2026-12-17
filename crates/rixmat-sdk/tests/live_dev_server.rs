@@ -469,3 +469,50 @@ fn typing_and_read_receipts_round_trip() {
     bob.sign_out();
     alice.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn a_mention_pings_the_mentioned_user() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let name = format!("mentions-{}", std::process::id());
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: true, space_id: None });
+    let snap = alice.until("room", |s| s.active_room_info().is_some_and(|r| r.name == name));
+    let room_id = snap.active_room.unwrap();
+    alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+    bob.act(Action::AcceptInvite(room_id.clone()));
+    let snap =
+        bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id) && s.details.members.len() == 2);
+    assert!(!snap.details.can_mention_room, "a plain member can't notify the room");
+    bob.act(Action::SendMessage { room_id: room_id.clone(), body: "ready".into(), thread_root: None });
+    let snap = alice.until("ready", |s| find(s, "ready").is_some());
+    assert!(snap.details.can_mention_room, "the creator can");
+
+    // Bob looks elsewhere, so the mention waits for him as an unread one.
+    bob.act(Action::CreateRoom { name: format!("{name}-other"), encrypted: false, space_id: None });
+    bob.until("moved away", |s| s.active_room.as_ref().is_some_and(|r| *r != room_id));
+    let body = format!("{} look", rixmat_sdk::mentions::link("@bob", "@bob:localhost"));
+    alice.act(Action::SendMessage { room_id: room_id.clone(), body: body.clone(), thread_root: None });
+    alice.until("own message stays plain", |s| find(s, &body).is_some_and(|m| !m.highlighted));
+    bob.until("unread mention", |s| s.rooms.iter().any(|r| r.id == room_id && r.mentions == 1));
+    bob.act(Action::SelectRoom(room_id.clone()));
+    let snap = bob.until("mention highlighted", |s| find(s, &body).is_some_and(|m| m.highlighted));
+    let raw = find(&snap, &body).unwrap().raw_json.clone().expect("raw JSON with the inspector on");
+    assert!(raw.contains("\"m.mentions\"") && raw.contains("\"@bob:localhost\""), "{raw}");
+    assert!(raw.contains("\"body\": \"@bob look\""), "{raw}");
+    assert!(raw.contains("<a href=\\\"https://matrix.to/#/@bob:localhost\\\">@bob</a> look"), "{raw}");
+
+    // A reply keeps the mention too.
+    let event = find(&snap, &body).unwrap().id.clone();
+    let answer = format!("{} yes", rixmat_sdk::mentions::link("@alice", "@alice:localhost"));
+    bob.act(Action::Reply {
+        room_id: room_id.clone(),
+        body: answer.clone(),
+        thread_root: None,
+        in_reply_to: event,
+    });
+    alice.until("reply mentions alice", |s| find(s, &answer).is_some_and(|m| m.highlighted));
+    alice.sign_out();
+    bob.sign_out();
+}

@@ -19,6 +19,7 @@ pub(crate) fn composer_input(edit: &TextEdit, key: &str, label: &str, placeholde
         .label(label.to_owned())
         .placeholder(placeholder, t.text_secondary)
         .color(t.text)
+        .pill_colors(t.accent.alpha(0.16), Some(t.text))
         .w_full()
 }
 
