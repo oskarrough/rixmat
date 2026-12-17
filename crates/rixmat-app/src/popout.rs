@@ -119,6 +119,9 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
     let Some(key) = tx.window_key().map(str::to_owned) else {
         return;
     };
+    if s.emoji.as_ref().is_some_and(|p| p.in_window(Some(&key))) {
+        s.emoji = None;
+    }
     if let Some(i) = s.popouts.iter().position(|p| p.key == key) {
         let popout = s.popouts.remove(i);
         s.dispatch(popout.target.pin(false));
@@ -140,11 +143,9 @@ pub fn window(s: &AppState, key: &str, dark: bool) -> El {
         Target::Room(room_id) => s.snap.room_messages(room_id),
         Target::Thread { root, .. } => s.snap.thread_of(root),
     };
-    let feed = col()
-        .w_full()
-        .gap(10.0)
-        .padding(14.0)
-        .children(messages.into_iter().map(|m| message_row(s, m, true, t)));
+    let feed = col().w_full().gap(10.0).padding(14.0).children(
+        messages.into_iter().map(|m| message_row(s, m, p.target.thread_root().is_some(), Some(key), t)),
+    );
 
     let send_key = key.to_owned();
     let submit_key = key.to_owned();
@@ -201,6 +202,7 @@ pub fn window(s: &AppState, key: &str, dark: bool) -> El {
         )
         .child(hairline(t.card_border))
         .child(composer)
+        .children(crate::reactions::popover(s, Some(key), t))
 }
 
 #[cfg(test)]
@@ -237,6 +239,24 @@ mod tests {
         assert_eq!((sent.room_id.as_str(), sent.body.as_str()), ("r-general", "from the popout"));
         assert!(rt.state.popouts[0].draft.text.is_empty());
         assert!(rt.find("msg-m1").is_some(), "popout keeps its room after the main window moves");
+    }
+
+    #[test]
+    fn room_popout_reactions_stay_in_their_window() {
+        let mut rt = Runtime::new(AppState::default(), either, (480.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("close-thread");
+        rt.click("popout-room");
+        rt.click("add-reaction-m1");
+        assert!(rt.find("emoji-picker").is_some());
+        assert!(rt.state.emoji.as_ref().unwrap().in_window(Some("popout:r-general")));
+        rt.click("emoji-0");
+        assert!(rt.find("react-m1-👍").is_some());
+        rt.click("open-thread-m1");
+        assert_eq!(
+            rt.state.popouts[1].target,
+            Target::Thread { room_id: "r-general".into(), root: "m1".into() }
+        );
     }
 
     #[test]

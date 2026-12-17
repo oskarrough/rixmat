@@ -8,6 +8,7 @@ mod notify;
 mod palette;
 mod popout;
 mod prefs;
+mod reactions;
 mod settings;
 mod signin;
 mod theme;
@@ -78,6 +79,7 @@ struct AppState {
     /// Message whose raw event the debug inspector shows.
     inspected: Option<String>,
     gifs: GifPicker,
+    emoji: Option<reactions::Picker>,
     /// A failure on this side of the backend, such as a GIF search.
     error: Option<String>,
     /// Lets background work reach the UI; `None` with fake data.
@@ -119,6 +121,7 @@ impl AppState {
             new_encrypted: true,
             inspected: None,
             gifs: GifPicker::default(),
+            emoji: None,
             error: None,
             handle: None,
             palette: palette::Palette::default(),
@@ -236,7 +239,11 @@ impl AppState {
     fn refresh(&mut self) {
         let before = account(&self.snap).map(str::to_owned);
         let room_before = self.snap.active_room.take();
+        let thread_before = self.snap.active_thread.clone();
         self.snap = self.backend.snapshot();
+        if self.snap.active_room != room_before || self.snap.active_thread != thread_before {
+            self.emoji = None;
+        }
         if account(&self.snap) != before.as_deref() {
             if before.is_some() {
                 self.forget_account();
@@ -271,6 +278,7 @@ impl AppState {
         self.nav_open = false;
         self.inspected = None;
         self.gifs = GifPicker::default();
+        self.emoji = None;
         self.error = None;
         self.images.clear();
         self.notifier = notify::Notifier::default();
@@ -620,16 +628,23 @@ fn verification_notice(s: &AppState, t: Colors) -> Option<El> {
     )
 }
 
-const QUICK_REACTION: &str = "👍";
-
 /// One message: sender and time, body (or an image badge), reactions, thread
 /// link, and the raw event when the debug inspector has it open.
-fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
+fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Option<&str>, t: Colors) -> El {
     let debug = s.debug_inspector;
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
     let sender_name =
         if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() };
     let mut header = row()
+        .w_full()
+        // Leave the name and time clear even while the bar floats over this row.
+        .pr(if !m.acknowledged() {
+            0.0
+        } else if in_thread {
+            104.0
+        } else {
+            150.0
+        })
         .gap(8.0)
         .center_y()
         .child(avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t))
@@ -672,44 +687,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
     if !m.acknowledged() {
         return card;
     }
-    let mut actions = row().gap(6.0).center_y();
-    for r in &m.reactions {
-        let (id, key) = (m.id.clone(), r.key.clone());
-        actions = actions.child(
-            pill_btn(&format!("react-{}-{}", m.id, r.key), &format!("{} {}", r.key, r.count), r.by_me, t)
-                .h(22.0)
-                .px(8.0)
-                .on_press(move |s: &mut AppState| s.react(id.clone(), &key)),
-        );
-    }
-    if !m.reactions.iter().any(|r| r.key == QUICK_REACTION) {
-        let id = m.id.clone();
-        actions = actions.child(
-            pill_btn(&format!("quick-react-{}", m.id), &format!("+{QUICK_REACTION}"), false, t)
-                .h(22.0)
-                .px(8.0)
-                .fill(Color::TRANSPARENT)
-                .help("React")
-                .on_press(move |s: &mut AppState| s.react(id.clone(), QUICK_REACTION)),
-        );
-    }
-    if !in_thread {
-        let replies = s.snap.thread_reply_count(&m.id);
-        let label = match replies {
-            0 => "Reply in thread".to_owned(),
-            1 => "1 reply".to_owned(),
-            n => format!("{n} replies"),
-        };
-        let id = m.id.clone();
-        actions = actions.child(
-            pill_btn(&format!("open-thread-{}", m.id), &label, replies > 0, t)
-                .h(22.0)
-                .px(8.0)
-                .fill(if replies > 0 { t.accent.alpha(0.22) } else { Color::TRANSPARENT })
-                .on_press(move |s: &mut AppState| s.dispatch(Action::OpenThread(Some(id.clone())))),
-        );
-    }
-    card = card.child(actions);
+    card = reactions::attach(card, s, m, in_thread, window, t);
 
     if inspected {
         let raw = m.raw_json.clone().unwrap_or_else(|| "No raw event for this message yet.".into());
@@ -745,7 +723,7 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
 
     let mut feed = col().w_full().gap(10.0).padding(16.0);
     for m in s.snap.timeline_messages() {
-        feed = feed.child(message_row(s, m, false, t));
+        feed = feed.child(message_row(s, m, false, None, t));
     }
 
     let composer = row()
@@ -875,7 +853,7 @@ fn room_header(s: &AppState, title: String, t: Colors) -> El {
 fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
     let mut feed = col().w_full().gap(10.0).padding(14.0);
     for m in s.snap.thread_messages() {
-        feed = feed.child(message_row(s, m, true, t));
+        feed = feed.child(message_row(s, m, true, None, t));
     }
     let root = s.snap.active_thread.as_deref().and_then(|root| s.snap.messages.iter().find(|m| m.id == root));
     let close = |label: &str| {
@@ -986,6 +964,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(hairline(t.card_border))
         .child(main)
         .children(gif_picker::popover(s, t))
+        .children(reactions::popover(s, None, t))
         .children(palette::overlay(s, t))
         .children(settings::overlay(s, t))
 }
@@ -999,6 +978,18 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     palette::on_key(s, ev, tx)
+}
+
+fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.react("m2".into(), "❤️");
+    if picker {
+        s.emoji = Some(reactions::Picker::new("m2", None, "add-reaction-m2"));
+    } else {
+        rune::scene_hover("msg-m1");
+    }
 }
 
 fn spec() -> AppSpec<AppState> {
@@ -1031,6 +1022,10 @@ fn spec() -> AppSpec<AppState> {
                 s.gif_draft_changed(Composer::Main);
                 s.gifs.select(5);
             }),
+            ("actions", |s| reaction_scene(s, false, false)),
+            ("actions-paper", |s| reaction_scene(s, true, false)),
+            ("emoji", |s| reaction_scene(s, false, true)),
+            ("emoji-paper", |s| reaction_scene(s, true, true)),
             ("debug", |s| {
                 s.toggle_debug();
                 s.dispatch(Action::OpenThread(None));
@@ -1206,7 +1201,7 @@ mod tests {
 
         rt.click("room-r-general");
         rt.frame(1.0 / 60.0);
-        rt.click("quick-react-m1");
+        rt.click("quick-m1-👍");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.snap.messages[0].reactions.len(), 1);
         rt.click("react-m1-👍");
@@ -1271,6 +1266,73 @@ mod tests {
 
     fn type_text(rt: &mut Runtime<AppState>, t: &str) {
         press(rt, Key::Text(t.into()), Mods::NONE);
+    }
+
+    #[test]
+    fn actions_float_on_hover_and_take_keyboard_focus() {
+        let mut rt = app_rt();
+        let opacity = |rt: &Runtime<AppState>| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("actions-m1")).unwrap().opacity
+        };
+        let at_rest = rt.find("msg-m1").unwrap();
+        assert_eq!(opacity(&rt), 0.0);
+        assert!(rt.find("more-reactions-m1").is_none() && rt.find("replies-m1").is_none());
+        assert!(rt.find("more-reactions-m2").is_some() && rt.find("replies-m2").is_some());
+        rt.pointer_move(at_rest.0, at_rest.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(opacity(&rt), 1.0);
+        assert_eq!(rt.find("msg-m1"), Some(at_rest));
+        rt.pointer_move(0.0, 0.0);
+        rt.settle_all();
+        rt.focus_by_role_in("msg-m1", "button", "React with thumbs up");
+        press(&mut rt, Key::Right, Mods::NONE);
+        assert_eq!(rt.presented_focus_key(), Some("quick-m1-❤️"));
+        assert_eq!(opacity(&rt), 1.0);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("react-m1-❤️").is_some());
+    }
+
+    #[test]
+    fn pick_reactions_by_search_and_grid_and_dismiss_without_picking() {
+        let mut rt = app_rt();
+        rt.click("add-reaction-m1");
+        assert_eq!(rt.presented_focus_key(), Some("emoji-search"));
+        press(&mut rt, Key::Down, Mods::NONE);
+        type_text(&mut rt, "RoCket");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("emoji-picker").is_none());
+        assert!(rt.find("react-m1-🚀").is_some());
+        rt.click("more-reactions-m1");
+        press(&mut rt, Key::Right, Mods::NONE);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("react-m1-❤️").is_some());
+        rt.click("add-reaction-m1");
+        type_text(&mut rt, "no such emoji");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("emoji-picker").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("emoji-picker").is_none());
+        rt.click("more-reactions-m1");
+        rt.click("draft-input");
+        assert!(rt.state.emoji.is_none());
+        assert_eq!(rt.state.snap.messages[0].reactions.len(), 2);
+    }
+
+    #[test]
+    fn thread_picker_anchors_in_the_panel_and_reacts_to_the_right_event() {
+        let mut rt = app_rt();
+        rt.click("more-reactions-thread-m2");
+        let picker = rt.find("emoji-picker").unwrap();
+        assert!(picker.0 > rt.find("msg-m2").unwrap().0);
+        rt.click("emoji-0");
+        assert!(rt.state.snap.messages[1].reactions.iter().any(|r| r.key == "👍" && r.by_me));
+        rt.click("add-reaction-thread-m3");
+        type_text(&mut rt, "coffee");
+        rt.click("emoji-0");
+        assert!(rt.find("react-m3-☕").is_some());
+        rt.click("add-reaction-thread-m3");
+        rt.state.dispatch(Action::SelectRoom("r-maya".into()));
+        assert!(rt.state.emoji.is_none());
     }
 
     #[test]
@@ -1657,10 +1719,11 @@ mod tests {
         for id in ["~txn1", "~txn2"] {
             assert!(rt.find(&format!("msg-{id}")).is_some() && rt.find(&format!("status-{id}")).is_some());
             assert!(rt.find(&format!("open-thread-{id}")).is_none(), "no thread under a local echo");
-            assert!(rt.find(&format!("quick-react-{id}")).is_none(), "no reaction to a local echo");
+            assert!(rt.find(&format!("actions-{id}")).is_none(), "no reaction to a local echo");
+            assert!(rt.find(&format!("add-reaction-{id}")).is_none());
         }
         assert!(rt.find("open-thread-m1").is_some() && rt.find("status-m1").is_none());
-        rt.state.react("~txn1".into(), QUICK_REACTION);
+        rt.state.react("~txn1".into(), "👍");
         assert!(rt.state.snap.messages.iter().all(|m| m.id != "~txn1" || m.reactions.is_empty()));
     }
 }
