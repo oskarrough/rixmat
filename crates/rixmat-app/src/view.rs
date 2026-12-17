@@ -1,5 +1,6 @@
 pub(crate) mod composer;
 pub(crate) mod feed;
+pub(crate) mod members;
 pub(crate) mod room_header;
 pub(crate) mod sidebar;
 pub(crate) mod thread;
@@ -44,7 +45,7 @@ struct Columns {
 impl Columns {
     fn fit(s: &AppState, width: f32) -> Self {
         let nav_w = RAIL_W + SIDEBAR_W;
-        let thread_open = s.snap.active_thread.is_some();
+        let thread_open = s.members.open || s.snap.active_thread.is_some();
         let compact = width < nav_w + ROOM_MIN_W;
         let nav = !compact || s.nav_open;
         let nav_only = compact && s.nav_open;
@@ -78,7 +79,11 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         main = main.child(timeline_pane(s, lines, t));
     }
     if cols.thread {
-        main = main.child(thread_pane(s, cols.thread_beside, lines, t));
+        main = main.child(if s.members.open {
+            members::pane(s, cols.thread_beside, t)
+        } else {
+            thread_pane(s, cols.thread_beside, lines, t)
+        });
     }
 
     let root = col()
@@ -97,7 +102,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))
         .children(settings::overlay(s, t));
-    if s.settings.is_some() || s.palette.open || !(cols.room || cols.thread) {
+    if s.settings.is_some() || s.palette.open || (!cols.room && (!cols.thread || s.members.open)) {
         return root;
     }
     let target = if cols.room { Draft::Room } else { Draft::Thread };

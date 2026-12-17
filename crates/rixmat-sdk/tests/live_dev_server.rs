@@ -355,3 +355,50 @@ fn replies_edits_and_deletes_reach_the_other_side() {
     bob.sign_out();
     alice.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn room_details_members_leave_and_direct_messages() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let id = "@bob:localhost";
+    alice.act(Action::CreateRoom { name: "Planning".into(), encrypted: true, space_id: None });
+    let initial = alice.until("admin rights", |s| s.details.can_rename && s.details.can_set_topic);
+    let room = initial.active_room.unwrap();
+    alice.act(Action::RenameRoom { room_id: room.clone(), name: "Launch".into() });
+    alice.act(Action::SetTopic { room_id: room.clone(), topic: "Friday".into() });
+    alice.until("name and topic", |s| {
+        s.active_room_info().is_some_and(|r| r.name == "Launch") && s.details.topic == "Friday"
+    });
+    alice.act(Action::InviteUser { room_id: room.clone(), user_id: id.into() });
+    alice.until("pending invite", |s| s.details.members.iter().any(|m| m.user_id == id && m.invited));
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room));
+    bob.act(Action::AcceptInvite(room.clone()));
+    let joined =
+        bob.until("topic and members", |s| s.details.members.len() == 2 && s.details.topic == "Friday");
+    assert!(!joined.details.can_rename && !joined.details.can_set_topic);
+    assert!(joined.details.members.iter().all(|m| !m.can_remove));
+    alice
+        .until("joined", |s| s.details.members.iter().any(|m| m.user_id == id && !m.invited && m.can_remove));
+    alice.act(Action::RemoveMember { room_id: room.clone(), user_id: id.into() });
+    alice.until("removed", |s| s.details.members.len() == 1);
+    bob.until("left after removal", |s| {
+        s.active_room.as_ref() != Some(&room) && !s.rooms.iter().any(|r| r.id == room)
+    });
+
+    alice.act(Action::StartDm(id.into()));
+    let snap = alice.until("encrypted DM", |s| s.active_room_info().is_some_and(|r| r.is_dm && r.encrypted));
+    let dm = snap.active_room.unwrap();
+    bob.until("DM invite", |s| s.invites.iter().any(|i| i.room_id == dm));
+    bob.act(Action::AcceptInvite(dm.clone()));
+    bob.until("DM joined", |s| s.active_room.as_ref() == Some(&dm) && s.details.members.len() == 2);
+    alice.act(Action::SelectRoom(room.clone()));
+    alice.until("back in room", |s| s.active_room.as_ref() == Some(&room) && s.details.topic == "Friday");
+    alice.act(Action::StartDm(id.into()));
+    alice.until("same DM", |s| s.active_room.as_ref() == Some(&dm));
+    alice.act(Action::LeaveRoom(dm.clone()));
+    alice
+        .until("neighbour", |s| s.active_room.as_ref() == Some(&room) && !s.rooms.iter().any(|r| r.id == dm));
+    bob.sign_out();
+    alice.sign_out();
+}

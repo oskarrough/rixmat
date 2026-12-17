@@ -4,6 +4,8 @@
 //! reads whatever is latest when it wakes, so a busy actor never queues stale
 //! copies. Dropping a [`Task`] ends it.
 
+mod details;
+
 use super::media::MediaStore;
 use crate::{Action, Invite, Message, MessageKind, Reaction, ReplyTo, Room, Snapshot, Space, excerpt};
 use anyhow::{Context, Result};
@@ -61,6 +63,7 @@ pub(super) enum Update {
     /// A feed has a newer value; read them all.
     Changed,
     Select(String),
+    Direct(String),
     Failed(String),
     UploadLimit(u64),
     OwnProfile {
@@ -131,6 +134,7 @@ pub(super) struct Views {
     debug: watch::Sender<bool>,
     rooms: Feed<RoomList>,
     spaces: Feed<SpaceGraph>,
+    details: Option<Feed<crate::RoomDetails>>,
     timeline: Option<Live>,
     thread: Option<Live>,
     _profile: Option<Task>,
@@ -159,6 +163,7 @@ impl Views {
             rx,
             changed,
             debug: watch::Sender::new(state.debug_inspector),
+            details: None,
             timeline: None,
             thread: None,
             _profile: None,
@@ -200,6 +205,7 @@ impl Views {
             Update::Changed => {
                 let start = std::time::Instant::now();
                 if let Some((rooms, invites)) = self.rooms.fresh() {
+                    self.follow_leave(state, &rooms).await;
                     state.rooms = rooms;
                     state.invites = invites;
                 }
@@ -211,12 +217,19 @@ impl Views {
                         state.active_space = None;
                     }
                 }
+                if let Some(details) = self.details.as_mut().and_then(Feed::fresh) {
+                    state.details = details;
+                }
                 self.fill_space_ids(state);
                 self.merge(state);
                 self.report_failed_sends(state);
                 rixmat_obs::record("sync", start.elapsed(), false);
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
+            Update::Direct(room_id) => {
+                state.active_space = None;
+                self.select_room(room_id, state).await;
+            }
             Update::UploadLimit(limit) => state.max_upload_size = Some(limit),
             Update::Failed(message) => state.last_error = Some(message),
             Update::OwnProfile { name, avatar } => {
@@ -265,9 +278,40 @@ impl Views {
                 let _ = tx.send(Update::Select(room_id));
                 Ok(())
             }),
-            Action::DeclineInvite(room_id) => self.spawn(async move |client, _| {
-                let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
-                Ok(room.leave().await?)
+            Action::DeclineInvite(room_id) | Action::LeaveRoom(room_id) => {
+                self.spawn(async move |client, _| {
+                    let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
+                    Ok(room.leave().await?)
+                })
+            }
+            Action::StartDm(user_id) => self.spawn(async move |client, tx| {
+                let user = UserId::parse(user_id.trim()).context("Enter a Matrix ID like @user:server")?;
+                anyhow::ensure!(client.user_id() != Some(user.as_ref()), "Choose someone else to message");
+                // m.direct can still point at a room that has become a group.
+                for room in client.get_dm_rooms(&user) {
+                    let members = room.members(RoomMemberships::ACTIVE).await?;
+                    if members.len() == 2 && members.iter().any(|m| m.user_id() == user) {
+                        let _ = tx.send(Update::Direct(room.room_id().to_string()));
+                        return Ok(());
+                    }
+                }
+                let room = client.create_dm(&user).await?;
+                let _ = tx.send(Update::Direct(room.room_id().to_string()));
+                Ok(())
+            }),
+            Action::RemoveMember { room_id, user_id } => self.spawn(async move |client, _| {
+                let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
+                Ok(room.kick_user(&UserId::parse(user_id)?, None).await?)
+            }),
+            Action::RenameRoom { room_id, name } => self.spawn(async move |client, _| {
+                let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
+                room.set_name(name).await?;
+                Ok(())
+            }),
+            Action::SetTopic { room_id, topic } => self.spawn(async move |client, _| {
+                let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
+                room.set_room_topic(&topic).await?;
+                Ok(())
             }),
             Action::InviteUser { room_id, user_id } => self.spawn(async move |client, _| {
                 let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
@@ -387,6 +431,8 @@ impl Views {
         state.active_room = Some(room_id.clone());
         state.active_thread = None;
         self.thread = None;
+        state.details = Default::default();
+        self.details = self.details_task(&room_id);
         self.open_timeline(&room_id, state).await;
         rixmat_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
     }

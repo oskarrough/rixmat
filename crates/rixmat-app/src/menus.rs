@@ -125,10 +125,16 @@ pub fn room(row: El, room_id: &str) -> El {
         let room_id = room_id.clone();
         let menu = PopupMenu::new()
             .item(PopupItem::new("pop-out", "Pop out"))
-            .item(PopupItem::new("copy-room-link", "Copy room link"));
+            .item(PopupItem::new("copy-room-link", "Copy room link"))
+            .separator()
+            .item(PopupItem::new("leave-room", "Leave room"));
         tx.popup_menu(menu, at, move |s: &mut AppState, id: Option<&str>, tx: &mut Tx| match id {
             Some("pop-out") => s.pop_out(popout::Target::Room(room_id), tx),
             Some("copy-room-link") => tx.copy(permalink(&room_id, None)),
+            Some("leave-room") => {
+                s.leave_menu = Some(room_id);
+                tx.scroll_into_view("menu-leave-yes");
+            }
             _ => {}
         });
     })

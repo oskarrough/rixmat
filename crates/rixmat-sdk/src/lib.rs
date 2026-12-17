@@ -3,7 +3,9 @@
 
 pub mod gif;
 mod matrix;
+mod rooms;
 pub use matrix::MatrixBackend;
+pub use rooms::{Member, Role, RoomDetails};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashMap, sync::Arc};
@@ -181,6 +183,7 @@ pub struct Snapshot {
     pub rooms: Vec<Room>,
     pub invites: Vec<Invite>,
     pub active_room: Option<String>,
+    pub details: RoomDetails,
     pub messages: Vec<Message>,
     pub active_thread: Option<String>,
     /// The first message in the open room that came after the user last read it, as it stood
@@ -304,6 +307,20 @@ pub enum Action {
     CreateSpace {
         name: String,
     },
+    StartDm(String),
+    LeaveRoom(String),
+    RemoveMember {
+        room_id: String,
+        user_id: String,
+    },
+    RenameRoom {
+        room_id: String,
+        name: String,
+    },
+    SetTopic {
+        room_id: String,
+        topic: String,
+    },
     InviteUser {
         room_id: String,
         user_id: String,
@@ -358,6 +375,11 @@ impl std::fmt::Debug for Action {
             Self::Redact { .. } => "Redact",
             Self::CreateRoom { .. } => "CreateRoom",
             Self::CreateSpace { .. } => "CreateSpace",
+            Self::StartDm(_) => "StartDm",
+            Self::LeaveRoom(_) => "LeaveRoom",
+            Self::RemoveMember { .. } => "RemoveMember",
+            Self::RenameRoom { .. } => "RenameRoom",
+            Self::SetTopic { .. } => "SetTopic",
             Self::InviteUser { .. } => "InviteUser",
             Self::StartEmojiVerify { .. } => "StartEmojiVerify",
             Self::AcceptVerification { .. } => "AcceptVerification",
@@ -391,6 +413,7 @@ const FAKE_AVATAR_DESIGN: &[u8] = include_bytes!("../assets/avatar-design.png");
 
 pub struct FakeBackend {
     state: Snapshot,
+    details: HashMap<String, RoomDetails>,
     next_msg: u64,
     media: HashMap<String, Arc<[u8]>>,
 }
@@ -428,6 +451,7 @@ impl FakeBackend {
                 inviter: "Alex Rivera".into(),
             }],
             active_room: Some("r-general".into()),
+            details: RoomDetails::default(),
             messages: vec![
                 Message {
                     id: "m1".into(),
@@ -507,7 +531,7 @@ impl FakeBackend {
             ("mxc://fake/avatar-maya".to_owned(), Arc::from(FAKE_AVATAR_MAYA)),
             ("mxc://fake/avatar-design".to_owned(), Arc::from(FAKE_AVATAR_DESIGN)),
         ]);
-        Self { state, next_msg: 10, media }
+        Self { details: rooms::samples(), state, next_msg: 10, media }
     }
 }
 
@@ -591,6 +615,9 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn snapshot(&self) -> Snapshot {
         let mut state = self.state.clone();
+        if let Some(room) = &state.active_room {
+            state.details = self.details.get(room).cloned().unwrap_or_else(rooms::empty_room);
+        }
         if state.debug_inspector {
             for m in &mut state.messages {
                 m.raw_json = Some(fake_event_json(m));
@@ -786,7 +813,25 @@ impl Backend for FakeBackend {
                 let badge = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                 self.state.spaces.push(Space { id, name: name.to_owned(), badge });
             }
-            Action::InviteUser { .. } => {}
+            Action::StartDm(user_id) => self.start_dm(&user_id),
+            Action::LeaveRoom(room_id) => {
+                let next = self.state.neighbour(&room_id);
+                self.state.rooms.retain(|r| r.id != room_id);
+                self.details.remove(&room_id);
+                if self.state.active_room.as_ref() == Some(&room_id) {
+                    self.open_room(next);
+                }
+            }
+            Action::RenameRoom { room_id, name } => {
+                if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
+                    room.name = name;
+                }
+            }
+            Action::SetTopic { room_id, topic } => {
+                self.details.entry(room_id).or_insert_with(rooms::empty_room).topic = topic;
+            }
+            Action::InviteUser { room_id, user_id } => self.update_member(room_id, user_id, true),
+            Action::RemoveMember { room_id, user_id } => self.update_member(room_id, user_id, false),
             Action::AcceptVerification
                 if !matches!(self.state.verify, VerifyState::IncomingRequest { .. }) => {}
             Action::StartEmojiVerify | Action::AcceptVerification => {

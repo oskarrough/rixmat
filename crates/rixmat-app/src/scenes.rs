@@ -37,6 +37,11 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("room", |s| s.dispatch(Action::OpenThread(None))),
     ("rooms", |s| s.nav_open = true),
+    ("members", AppState::open_members),
+    ("members-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.open_members();
+    }),
     ("feed", |s| feed_scene(s, false)),
     ("feed-paper", |s| feed_scene(s, true)),
     ("invite", |s| {

@@ -2,6 +2,7 @@ use crate::appearance;
 use crate::attachments::{Draft, Files};
 use crate::gif_picker::{Composer, GifPicker};
 use crate::theme::{self, Density, ThemeDoc};
+use crate::view::members::Panel;
 use crate::{media, notify, palette, popout, prefs, reactions, reply_edit, settings, signin};
 use rixmat_sdk::{Action, AuthState, Backend, FakeBackend, Snapshot, gif::parse_gif_command};
 use rune::{AppHandle, TextEdit};
@@ -24,6 +25,9 @@ pub(crate) struct AppState {
     pub(crate) inviting: bool,
     /// In a narrow window, the room list shows in place of the room.
     pub(crate) nav_open: bool,
+    pub(crate) members: Panel,
+    pub(crate) leave_menu: Option<String>,
+    pub(crate) dm_id: TextEdit,
     pub(crate) new_name: TextEdit,
     pub(crate) creating: bool,
     pub(crate) new_encrypted: bool,
@@ -79,6 +83,9 @@ impl AppState {
             invite: TextEdit::default(),
             inviting: false,
             nav_open: false,
+            members: Panel::default(),
+            leave_menu: None,
+            dm_id: TextEdit::default(),
             new_name: TextEdit::default(),
             creating: false,
             new_encrypted: true,
@@ -196,6 +203,17 @@ impl AppState {
         });
     }
 
+    pub(crate) fn start_dm(&mut self, user_id: String) {
+        let id = user_id.trim();
+        if id.is_empty() {
+            return;
+        }
+        self.dm_id = TextEdit::default();
+        self.creating = false;
+        self.nav_open = false;
+        self.dispatch(Action::StartDm(id.into()));
+    }
+
     pub(crate) fn invite(&mut self) {
         let user_id = self.invite.text.trim().to_owned();
         let Some(room_id) = self.snap.active_room.clone() else {
@@ -242,6 +260,8 @@ impl AppState {
             self.restore_debug();
         }
         if self.snap.active_room != room_before {
+            self.members = Panel::default();
+            self.leave_menu = None;
             self.close_invite();
             swap_draft(&mut self.drafts, &mut self.draft, room_before, self.snap.active_room.as_ref());
             self.gif_draft_changed(Composer::Main);
@@ -272,6 +292,9 @@ impl AppState {
         ] {
             edit.replace_text("");
         }
+        self.members = Panel::default();
+        self.leave_menu = None;
+        self.dm_id = TextEdit::default();
         self.drafts.clear();
         self.thread_drafts.clear();
         self.creating = false;
@@ -290,6 +313,9 @@ impl AppState {
     }
 
     pub(crate) fn dispatch(&mut self, action: Action) {
+        if matches!(action, Action::OpenThread(Some(_)) | Action::SelectRoom(_) | Action::StartDm(_)) {
+            self.members = Panel::default();
+        }
         self.backend.dispatch(action);
         self.refresh();
     }

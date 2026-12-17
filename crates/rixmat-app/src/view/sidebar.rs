@@ -1,5 +1,5 @@
 use super::widgets::{field, pill_btn};
-use super::{RAIL_W, SIDEBAR_W};
+use super::{RAIL_W, SIDEBAR_W, members};
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::{menus, theme::Colors};
@@ -93,7 +93,7 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
             pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
                 .h(22.0)
                 .px(8.0)
-                .help(if s.creating { "Cancel" } else { "New room or space" })
+                .help(if s.creating { "Cancel" } else { "New room, space or direct message" })
                 .on_press(|s: &mut AppState| s.creating = !s.creating),
         );
     list = list.child(if show_invites { rooms_header.pt(10.0) } else { rooms_header });
@@ -138,6 +138,9 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
             );
         }
         list = list.child(r);
+        if s.leave_menu.as_ref() == Some(&room.id) {
+            list = list.child(members::leave_confirm(&room.id, "menu", t));
+        }
     }
 
     col()
@@ -166,7 +169,8 @@ fn create_form(s: &AppState, t: Colors) -> El {
         .child(
             row()
                 .w_full()
-                .gap(6.0)
+                .gap(4.0)
+                .flex_wrap()
                 .child(
                     pill_btn("new-encrypted", "Encrypted", s.new_encrypted, t)
                         .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
@@ -177,6 +181,58 @@ fn create_form(s: &AppState, t: Colors) -> El {
                 )
                 .child(pill_btn("create-room", "Room", true, t).on_press(|s: &mut AppState| s.create(false))),
         )
+        .child(text("Direct message").font(t.label()).color(t.text_secondary).pt(6.0))
+        .child(
+            row()
+                .w_full()
+                .gap(4.0)
+                .center_y()
+                .child(
+                    field(&s.dm_id, "dm-input", "Matrix ID", "@user:server".into(), t)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .shrink()
+                        .on_edit(|s: &mut AppState| &mut s.dm_id)
+                        .on_submit(|s: &mut AppState, _| s.start_dm(s.dm_id.text.clone())),
+                )
+                .child(
+                    pill_btn("start-dm", "Start", true, t)
+                        .on_press(|s: &mut AppState| s.start_dm(s.dm_id.text.clone())),
+                ),
+        )
+        .children(suggestions(s, t))
+}
+
+fn suggestions(s: &AppState, t: Colors) -> Vec<El> {
+    let query = s.dm_id.text.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    s.snap
+        .details
+        .members
+        .iter()
+        .filter(|m| m.user_id != s.snap.user_id && members::matches(m, &query))
+        .take(3)
+        .map(|m| {
+            let id = m.user_id.clone();
+            col()
+                .key(format!("dm-{id}"))
+                .w_full()
+                .px(6.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .hover_fill(t.hover)
+                .role("button")
+                .label(id.clone())
+                .focusable(true)
+                .press_on_return()
+                .cursor(Cursor::Pointer)
+                .child(text(m.name.clone()).font(t.body()).color(t.text).truncate())
+                .child(text(id.clone()).font(t.label()).color(t.text_secondary).truncate())
+                .on_press(move |s: &mut AppState| s.start_dm(id.clone()))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -216,8 +272,48 @@ mod tests {
         let mut rt = app_rt();
         let room = rt.find("room-r-design").unwrap();
         right_click(&mut rt, room);
-        assert_eq!(menu_ids(&rt), ["pop-out", "copy-room-link"]);
+        assert_eq!(menu_ids(&rt), ["pop-out", "copy-room-link", "leave-room"]);
         pick(&mut rt, "copy-room-link");
         assert_eq!(rt.take_copy_request().as_deref(), Some(menus::permalink("r-design", None).as_str()));
+    }
+
+    #[test]
+    fn leave_a_different_room_from_its_menu() {
+        let mut rt = app_rt();
+        for choice in ["cancel", "yes"] {
+            let room = rt.find("room-r-design").unwrap();
+            right_click(&mut rt, room);
+            pick(&mut rt, "leave-room");
+            assert!(rt.find("room-r-design").is_some());
+            rt.click(&format!("menu-leave-{choice}"));
+        }
+        assert!(rt.find("room-r-design").is_none());
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-general"));
+    }
+
+    #[test]
+    fn dm_by_suggestion_or_id_and_reuse_the_existing_room() {
+        let mut rt = app_rt();
+        rt.click("space-s-arbe");
+        rt.click("new-toggle");
+        rt.click("dm-input");
+        type_text(&mut rt, "alex");
+        rt.click("dm-@alex:matrix.org");
+        let room = rt.state.snap.active_room_info().unwrap();
+        assert!(room.is_dm && room.encrypted);
+        assert!(rt.state.snap.active_space.is_none());
+        let id = room.id.clone();
+        rt.click("room-r-general");
+        rt.click("new-toggle");
+        rt.click("dm-input");
+        type_text(&mut rt, "@alex:matrix.org");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.active_room.as_ref(), Some(&id));
+        rt.click("new-toggle");
+        rt.click("dm-input");
+        type_text(&mut rt, "not an ID");
+        rt.click("start-dm");
+        assert!(rt.state.snap.last_error.is_some());
+        assert!(rt.find("error-bar").is_some());
     }
 }
