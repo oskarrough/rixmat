@@ -37,7 +37,7 @@ impl SignInForm {
     }
 }
 
-fn danger(dark: bool) -> Color {
+pub fn danger(dark: bool) -> Color {
     if dark { oklch(0.74, 0.14, 25.0) } else { oklch(0.52, 0.18, 25.0) }
 }
 

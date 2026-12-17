@@ -2778,8 +2778,10 @@ name = "rixmax-sdk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "matrix-sdk",
  "matrix-sdk-ui",
+ "mime",
  "rand 0.10.5",
  "serde",
  "serde_json",

@@ -35,13 +35,17 @@ impl From<Credentials> for AuthSession {
     }
 }
 
-pub(super) fn data_dir() -> Result<PathBuf> {
-    let base = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-        .context("No data directory configured")?;
-    let dir = base.join("rixmax");
+/// `dir`, or `$XDG_DATA_HOME/rixmax`, created private to this user.
+pub(super) fn data_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
+    let dir = match dir {
+        Some(dir) => dir,
+        None => env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .context("No data directory configured")?
+            .join("rixmax"),
+    };
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

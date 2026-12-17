@@ -1,7 +1,9 @@
 mod loopback;
 mod session;
+mod sync_views;
+mod verify;
 
-use crate::{Action, AuthState, Backend, Snapshot, VerifyState};
+use crate::{Action, AuthState, Backend, Snapshot};
 use anyhow::{Context, Result, ensure};
 use matrix_sdk::{
     Client, ThreadingSupport,
@@ -9,13 +11,17 @@ use matrix_sdk::{
         ClientRegistrationData,
         registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType},
     },
-    encryption::{BackupDownloadStrategy, EncryptionSettings, VerificationState},
+    encryption::{BackupDownloadStrategy, EncryptionSettings},
     ruma::{ServerName, serde::Raw},
     utils::UrlOrQuery,
 };
 use matrix_sdk_ui::sync_service::SyncService;
 use session::Session;
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     net::TcpListener,
     process::Command,
@@ -33,10 +39,16 @@ impl MatrixBackend {
     /// `on_change` runs on the backend thread after publication. Schedule a UI
     /// update there; don't block it or capture the backend itself.
     pub fn new(on_change: impl Fn() + Send + 'static) -> std::io::Result<Self> {
-        Self::spawn(Box::new(on_change))
+        Self::spawn(None, Box::new(on_change))
     }
 
-    fn spawn(on_change: Box<dyn Fn() + Send>) -> std::io::Result<Self> {
+    /// Like [`Self::new`], keeping the session and encrypted store in `dir`
+    /// instead of `$XDG_DATA_HOME/rixmax`, e.g. to run two accounts at once.
+    pub fn with_data_dir(dir: PathBuf, on_change: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        Self::spawn(Some(dir), Box::new(on_change))
+    }
+
+    fn spawn(dir: Option<PathBuf>, on_change: Box<dyn Fn() + Send>) -> std::io::Result<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -49,7 +61,7 @@ impl MatrixBackend {
             .name("rixmax-matrix".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                let mut actor = Actor { rx, tx, on_change };
+                let mut actor = Actor { rx, tx, on_change, dir };
                 runtime.block_on(actor.run());
             })?;
         Ok(Self { actions, snapshots })
@@ -74,6 +86,7 @@ struct Actor {
     rx: mpsc::Receiver<Action>,
     tx: watch::Sender<Arc<Snapshot>>,
     on_change: Box<dyn Fn() + Send>,
+    dir: Option<PathBuf>,
 }
 
 impl Actor {
@@ -89,7 +102,7 @@ impl Actor {
     }
 
     async fn run(&mut self) {
-        let dir = match session::data_dir() {
+        let dir = match session::data_dir(self.dir.take()) {
             Ok(path) => path,
             Err(_) => {
                 return self.auth(AuthState::Failed(
@@ -232,31 +245,40 @@ impl Actor {
             .await
             .context("Cannot start sync")?;
         sync.start().await;
-        let mut verification = client.encryption().verification_state();
+        let mut verifier = verify::Verifier::new(&client);
         let mut state = Snapshot {
             auth: AuthState::SignedIn,
             user_id: client.user_id().context("Session has no user")?.to_string(),
             ..Default::default()
         };
-        loop {
-            state.verify = if verification.get() == VerificationState::Verified {
-                VerifyState::Verified
-            } else {
-                VerifyState::NeedsUnlock
-            };
+        let mut views = sync_views::Views::start(client.clone(), sync.room_list_service(), &state);
+        let signed_out = loop {
+            state.verify = verifier.state();
             self.publish(state.clone());
             tokio::select! {
-                Some(_)=verification.next()=>(),
-                action=self.rx.recv()=>match action {
-                    Some(Action::SignOut)=>break,
-                    Some(Action::ToggleFeature(f))=>state.toggle_feature(f),
-                    None=>{sync.stop().await;return Ok(())},
-                    _=>(),
+                wake = verifier.wake() => verifier.apply(wake).await,
+                update = views.next() => views.apply(update, &mut state).await,
+                action = self.rx.recv() => match action {
+                    Some(Action::SignOut) => break true,
+                    None => break false,
+                    Some(Action::DismissError) => state.last_error = None,
+                    Some(Action::ToggleFeature(f)) => {
+                        state.toggle_feature(f);
+                        views.toggled(f, &mut state).await;
+                    }
+                    Some(action) if action.is_verification() => verifier.dispatch(action).await,
+                    Some(action) => views.dispatch(action, &mut state).await,
                 }
             }
-        }
-        sync.stop().await;
+        };
+        drop(views);
+        drop(verifier);
+        // An idle sync can sit in a 30 s long-poll; dropping the service ends it anyway.
+        let _ = timeout(Duration::from_secs(3), sync.stop()).await;
         drop(sync);
+        if !signed_out {
+            return Ok(());
+        }
         let _ = timeout(Duration::from_secs(5), client.logout()).await;
         drop(client);
         session::clear(dir)

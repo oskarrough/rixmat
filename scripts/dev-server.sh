@@ -44,6 +44,8 @@ case "${1:-start}" in
         -e TUWUNEL_ALLOW_REGISTRATION=true \
         -e TUWUNEL_REGISTRATION_TOKEN="$TOKEN" \
         -e TUWUNEL_ALLOW_FEDERATION=false \
+        -e TUWUNEL_RATE_LIMITING__LOGIN__ACCOUNT__PER_SECOND=0 \
+        -e TUWUNEL_RATE_LIMITING__LOGIN__FAILED__PER_SECOND=0 \
         "$IMAGE" >/dev/null
     fi
     wait_up

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![recursion_limit = "256"]
 
+pub mod gif;
 mod matrix;
 pub use matrix::MatrixBackend;
 
@@ -20,6 +21,7 @@ pub enum Feature {
     Invites,
     Threads,
     VerifyBanner,
+    DebugInspector,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +30,7 @@ pub struct Features {
     pub invites: bool,
     pub threads: bool,
     pub verify_banner: bool,
+    pub debug_inspector: bool,
 }
 
 impl Default for Features {
@@ -37,6 +40,7 @@ impl Default for Features {
             invites: true,
             threads: true,
             verify_banner: true,
+            debug_inspector: false,
         }
     }
 }
@@ -45,8 +49,14 @@ impl Default for Features {
 pub enum VerifyState {
     #[default]
     NeedsUnlock,
+    /// Another of the user's devices asks to verify this one.
+    IncomingRequest { sender: String, flow_id: String },
+    /// Waiting on the other device or the homeserver.
+    Waiting,
     ComparingEmojis(Vec<(String, String)>),
     Verified,
+    /// Unlock or verification failed; dismiss with `CancelVerification`.
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,6 +84,27 @@ pub struct Invite {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reaction {
+    pub key: String,
+    pub count: u32,
+    pub by_me: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum MessageKind {
+    #[default]
+    Text,
+    Image {
+        mxc_url: String,
+        mime: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    Notice,
+    Other,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub room_id: String,
@@ -81,6 +112,12 @@ pub struct Message {
     pub body: String,
     pub time: String,
     pub thread_root: Option<String>,
+    pub kind: MessageKind,
+    pub reactions: Vec<Reaction>,
+    /// Replies the server reports for a thread root, loaded or not.
+    pub thread_replies: u32,
+    /// The event as received; only filled while `Features::debug_inspector` is on.
+    pub raw_json: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,6 +133,8 @@ pub struct Snapshot {
     pub active_room: Option<String>,
     pub messages: Vec<Message>,
     pub active_thread: Option<String>,
+    /// The last live action that failed, until `Action::DismissError`.
+    pub last_error: Option<String>,
 }
 
 impl Snapshot {
@@ -107,6 +146,7 @@ impl Snapshot {
             Feature::Invites => &mut f.invites,
             Feature::Threads => &mut f.threads,
             Feature::VerifyBanner => &mut f.verify_banner,
+            Feature::DebugInspector => &mut f.debug_inspector,
         };
         *on = !*on;
         if !self.features.spaces {
@@ -143,10 +183,17 @@ impl Snapshot {
     }
 
     pub fn thread_reply_count(&self, root_id: &str) -> usize {
-        self.messages
+        let loaded = self
+            .messages
             .iter()
             .filter(|m| m.thread_root.as_deref() == Some(root_id))
-            .count()
+            .count();
+        let reported = self
+            .messages
+            .iter()
+            .find(|m| m.id == root_id)
+            .map_or(0, |m| m.thread_replies as usize);
+        loaded.max(reported)
     }
 
     pub fn thread_messages(&self) -> Vec<&Message> {
@@ -176,6 +223,33 @@ pub enum Action {
         body: String,
         thread_root: Option<String>,
     },
+    SendAttachment {
+        room_id: String,
+        filename: String,
+        mime: String,
+        bytes: Vec<u8>,
+        width: Option<u32>,
+        height: Option<u32>,
+        body: String,
+        thread_root: Option<String>,
+    },
+    ToggleReaction {
+        room_id: String,
+        event_id: String,
+        key: String,
+    },
+    CreateRoom {
+        name: String,
+        encrypted: bool,
+        space_id: Option<String>,
+    },
+    CreateSpace {
+        name: String,
+    },
+    InviteUser {
+        room_id: String,
+        user_id: String,
+    },
     StartEmojiVerify,
     AcceptVerification,
     CancelVerification,
@@ -183,11 +257,30 @@ pub enum Action {
     ConfirmEmojis,
     UnlockWithKey(String),
     ToggleFeature(Feature),
+    DismissError,
+}
+
+impl Action {
+    /// Whether this action belongs to device verification rather than rooms.
+    pub fn is_verification(&self) -> bool {
+        matches!(
+            self,
+            Self::UnlockWithKey(_)
+                | Self::StartEmojiVerify
+                | Self::AcceptVerification
+                | Self::CancelVerification
+                | Self::MismatchEmojis
+                | Self::ConfirmEmojis
+        )
+    }
 }
 
 // Do not log recovery keys or message bodies, even in channel errors.
 impl std::fmt::Debug for Action {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Self::SendAttachment { mime, bytes, .. } = self {
+            return write!(f, "SendAttachment({mime}, {} bytes)", bytes.len());
+        }
         f.write_str(match self {
             Self::SignIn { .. } => "SignIn",
             Self::SignInPassword { .. } => "SignInPassword([redacted])",
@@ -199,6 +292,11 @@ impl std::fmt::Debug for Action {
             Self::AcceptInvite { .. } => "AcceptInvite",
             Self::DeclineInvite { .. } => "DeclineInvite",
             Self::SendMessage { .. } => "SendMessage",
+            Self::SendAttachment { .. } => "SendAttachment",
+            Self::ToggleReaction { .. } => "ToggleReaction",
+            Self::CreateRoom { .. } => "CreateRoom",
+            Self::CreateSpace { .. } => "CreateSpace",
+            Self::InviteUser { .. } => "InviteUser",
             Self::StartEmojiVerify { .. } => "StartEmojiVerify",
             Self::AcceptVerification { .. } => "AcceptVerification",
             Self::CancelVerification { .. } => "CancelVerification",
@@ -206,6 +304,7 @@ impl std::fmt::Debug for Action {
             Self::ConfirmEmojis { .. } => "ConfirmEmojis",
             Self::UnlockWithKey { .. } => "UnlockWithKey([redacted])",
             Self::ToggleFeature { .. } => "ToggleFeature",
+            Self::DismissError => "DismissError",
         })
     }
 }
@@ -258,6 +357,7 @@ impl FakeBackend {
                     body: "Sliding Sync keeps room switching instant even with hundreds of rooms.".into(),
                     time: "15:40".into(),
                     thread_root: None,
+                    ..Default::default()
                 },
                 Message {
                     id: "m2".into(),
@@ -266,6 +366,8 @@ impl FakeBackend {
                     body: "Nice. Can we toggle spaces and threads on and off cleanly?".into(),
                     time: "15:42".into(),
                     thread_root: None,
+                    reactions: vec![Reaction { key: "🎉".into(), count: 2, by_me: false }],
+                    ..Default::default()
                 },
                 Message {
                     id: "m3".into(),
@@ -274,6 +376,21 @@ impl FakeBackend {
                     body: "Yes, each panel is just a pure view gated by Features.".into(),
                     time: "15:43".into(),
                     thread_root: Some("m2".into()),
+                    ..Default::default()
+                },
+                Message {
+                    id: "m5".into(),
+                    room_id: "r-general".into(),
+                    sender: "@kumbel:matrix.org".into(),
+                    body: "ship it".into(),
+                    time: "15:45".into(),
+                    kind: MessageKind::Image {
+                        mxc_url: "mxc://fake/ship-it".into(),
+                        mime: Some("image/gif".into()),
+                        width: Some(480),
+                        height: Some(270),
+                    },
+                    ..Default::default()
                 },
                 Message {
                     id: "m4".into(),
@@ -282,24 +399,64 @@ impl FakeBackend {
                     body: "Did the new desktop client boot yet?".into(),
                     time: "15:10".into(),
                     thread_root: None,
+                    ..Default::default()
                 },
             ],
             active_thread: Some("m2".into()),
+            last_error: None,
         };
         Self { state, next_msg: 10 }
     }
 }
 
+
+fn fake_event_json(m: &Message) -> String {
+    serde_json::to_string_pretty(&serde_json::json!({
+        "type": "m.room.message",
+        "event_id": m.id,
+        "room_id": m.room_id,
+        "sender": m.sender,
+        "content": { "msgtype": "m.text", "body": m.body },
+    }))
+    .unwrap_or_default()
+}
+
+impl FakeBackend {
+    /// Pretends another of the user's devices asked to verify this one.
+    pub fn incoming_verification(&mut self, sender: &str) {
+        self.state.verify = VerifyState::IncomingRequest {
+            sender: sender.into(),
+            flow_id: "fake-flow".into(),
+        };
+    }
+
+    fn next_id(&mut self) -> String {
+        self.next_msg += 1;
+        format!("m{}", self.next_msg - 1)
+    }
+}
+
 impl Backend for FakeBackend {
     fn snapshot(&self) -> Snapshot {
-        self.state.clone()
+        let mut state = self.state.clone();
+        if state.features.debug_inspector {
+            for m in &mut state.messages {
+                m.raw_json = Some(fake_event_json(m));
+            }
+        }
+        state
     }
 
     fn dispatch(&mut self, action: Action) {
         match action {
             Action::SignIn { .. } | Action::SignInPassword { .. } => *self = Self::new(),
             Action::CancelSignIn | Action::SignOut => self.state = Snapshot::default(),
-            Action::CancelVerification | Action::MismatchEmojis => self.state.verify = VerifyState::NeedsUnlock,
+            Action::CancelVerification => self.state.verify = VerifyState::NeedsUnlock,
+            Action::MismatchEmojis => {
+                if matches!(self.state.verify, VerifyState::ComparingEmojis(_)) {
+                    self.state.verify = VerifyState::Failed("Verification stopped: The short auth strings did not match".into());
+                }
+            }
             Action::SelectSpace(space_id) => {
                 self.state.active_space = space_id;
                 let visible: Vec<String> = self
@@ -351,8 +508,7 @@ impl Backend for FakeBackend {
                 if trimmed.is_empty() {
                     return;
                 }
-                let id = format!("m{}", self.next_msg);
-                self.next_msg += 1;
+                let id = self.next_id();
                 self.state.messages.push(Message {
                     id,
                     room_id,
@@ -360,8 +516,83 @@ impl Backend for FakeBackend {
                     body: trimmed.to_owned(),
                     time: "now".into(),
                     thread_root,
+                    ..Default::default()
                 });
             }
+            Action::SendAttachment { room_id, filename, mime, bytes, width, height, body, thread_root } => {
+                if bytes.is_empty() {
+                    return;
+                }
+                let kind = if mime.starts_with("image/") {
+                    MessageKind::Image {
+                        mxc_url: format!("mxc://fake/{}", self.next_msg),
+                        mime: Some(mime),
+                        width,
+                        height,
+                    }
+                } else {
+                    MessageKind::Other
+                };
+                let body = if body.trim().is_empty() { filename } else { body.trim().to_owned() };
+                let id = self.next_id();
+                self.state.messages.push(Message {
+                    id,
+                    room_id,
+                    sender: self.state.user_id.clone(),
+                    body,
+                    time: "now".into(),
+                    thread_root,
+                    kind,
+                    ..Default::default()
+                });
+            }
+            Action::ToggleReaction { event_id, key, .. } => {
+                let Some(m) = self.state.messages.iter_mut().find(|m| m.id == event_id) else {
+                    return;
+                };
+                match m.reactions.iter().position(|r| r.key == key) {
+                    Some(i) if m.reactions[i].by_me => {
+                        m.reactions[i].count -= 1;
+                        m.reactions[i].by_me = false;
+                        if m.reactions[i].count == 0 {
+                            m.reactions.remove(i);
+                        }
+                    }
+                    Some(i) => {
+                        m.reactions[i].count += 1;
+                        m.reactions[i].by_me = true;
+                    }
+                    None => m.reactions.push(Reaction { key, count: 1, by_me: true }),
+                }
+            }
+            Action::CreateRoom { name, encrypted, space_id } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
+                }
+                let id = format!("r-{}", self.next_id());
+                self.state.rooms.push(Room {
+                    id: id.clone(),
+                    space_ids: space_id.into_iter().collect(),
+                    name: name.to_owned(),
+                    unread: 0,
+                    encrypted,
+                    is_dm: false,
+                });
+                self.state.active_room = Some(id);
+                self.state.active_thread = None;
+            }
+            Action::CreateSpace { name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return;
+                }
+                let id = format!("s-{}", self.next_id());
+                let badge = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                self.state.spaces.push(Space { id, name: name.to_owned(), badge });
+            }
+            Action::InviteUser { .. } => {}
+            Action::AcceptVerification if !matches!(self.state.verify, VerifyState::IncomingRequest { .. }) => {}
             Action::StartEmojiVerify | Action::AcceptVerification => {
                 self.state.verify = VerifyState::ComparingEmojis(vec![
                     ("🐱".into(), "Cat".into()),
@@ -374,7 +605,9 @@ impl Backend for FakeBackend {
                 ]);
             }
             Action::ConfirmEmojis => {
-                self.state.verify = VerifyState::Verified;
+                if matches!(self.state.verify, VerifyState::ComparingEmojis(_)) {
+                    self.state.verify = VerifyState::Verified;
+                }
             }
             Action::UnlockWithKey(key) => {
                 if !key.trim().is_empty() {
@@ -382,8 +615,10 @@ impl Backend for FakeBackend {
                 }
             }
             Action::ToggleFeature(f) => self.state.toggle_feature(f),
+            Action::DismissError => self.state.last_error = None,
         }
     }
+
 }
 
 #[cfg(test)]
@@ -409,5 +644,103 @@ mod tests {
         assert!(matches!(fake.snapshot().verify, VerifyState::ComparingEmojis(v) if v.len() == 7));
         fake.dispatch(Action::SignOut);
         assert_eq!(fake.snapshot(), Snapshot::default());
+    }
+
+    #[test]
+    fn fake_toggles_reactions() {
+        let mut fake = FakeBackend::new();
+        let react = || Action::ToggleReaction { room_id: "r-general".into(), event_id: "m1".into(), key: "👍".into() };
+        fake.dispatch(react());
+        let m1 = |f: &FakeBackend| f.snapshot().messages[0].reactions.clone();
+        assert_eq!(m1(&fake), vec![Reaction { key: "👍".into(), count: 1, by_me: true }]);
+        fake.dispatch(react());
+        assert!(m1(&fake).is_empty());
+    }
+
+    #[test]
+    fn raw_json_only_with_debug_inspector() {
+        let mut fake = FakeBackend::new();
+        assert!(fake.snapshot().messages.iter().all(|m| m.raw_json.is_none()));
+        fake.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+        let snap = fake.snapshot();
+        assert!(snap.features.debug_inspector);
+        assert!(snap.messages[0].raw_json.as_deref().unwrap().contains("\"event_id\": \"m1\""));
+        fake.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+        assert!(fake.snapshot().messages.iter().all(|m| m.raw_json.is_none()));
+    }
+
+    #[test]
+    fn fake_creates_rooms_and_spaces() {
+        let mut fake = FakeBackend::new();
+        fake.dispatch(Action::CreateSpace { name: "work".into() });
+        let space = fake.snapshot().spaces.last().cloned().unwrap();
+        assert_eq!((space.name.as_str(), space.badge.as_str()), ("work", "W"));
+        fake.dispatch(Action::CreateRoom { name: " ".into(), encrypted: true, space_id: None });
+        assert_eq!(fake.snapshot().rooms.len(), 4);
+        fake.dispatch(Action::CreateRoom { name: "#ops".into(), encrypted: true, space_id: Some(space.id.clone()) });
+        fake.dispatch(Action::SelectSpace(Some(space.id)));
+        let snap = fake.snapshot();
+        let rooms = snap.visible_rooms();
+        assert_eq!(rooms.len(), 1);
+        assert!(rooms[0].encrypted && rooms[0].name == "#ops");
+        assert_eq!(snap.active_room.as_deref(), Some(rooms[0].id.as_str()));
+    }
+
+    #[test]
+    fn fake_sends_attachments_without_logging_bytes() {
+        let mut fake = FakeBackend::new();
+        let action = Action::SendAttachment {
+            room_id: "r-general".into(),
+            filename: "cat.png".into(),
+            mime: "image/png".into(),
+            bytes: b"secretbytes".to_vec(),
+            width: Some(640),
+            height: Some(480),
+            body: String::new(),
+            thread_root: Some("m2".into()),
+        };
+        let debug = format!("{action:?}");
+        assert!(!debug.contains("cat.png") && !debug.contains("115"), "{debug}");
+        assert_eq!(debug, "SendAttachment(image/png, 11 bytes)");
+        fake.dispatch(action);
+        let snap = fake.snapshot();
+        let sent = snap.messages.last().unwrap();
+        assert_eq!(sent.body, "cat.png");
+        assert_eq!(sent.thread_root.as_deref(), Some("m2"));
+        assert!(matches!(&sent.kind, MessageKind::Image { width: Some(640), height: Some(480), mime: Some(m), .. } if m == "image/png"));
+        assert_eq!(snap.thread_reply_count("m2"), 2);
+    }
+
+    #[test]
+    fn fake_incoming_verification_flow() {
+        let mut fake = FakeBackend::new();
+        fake.dispatch(Action::AcceptVerification);
+        assert_eq!(fake.snapshot().verify, VerifyState::NeedsUnlock);
+        fake.incoming_verification("@oskar:matrix.org");
+        assert!(matches!(fake.snapshot().verify, VerifyState::IncomingRequest { .. }));
+        fake.dispatch(Action::AcceptVerification);
+        assert!(matches!(fake.snapshot().verify, VerifyState::ComparingEmojis(v) if v.len() == 7));
+        fake.dispatch(Action::MismatchEmojis);
+        assert!(matches!(fake.snapshot().verify, VerifyState::Failed(_)));
+        fake.dispatch(Action::CancelVerification);
+        assert_eq!(fake.snapshot().verify, VerifyState::NeedsUnlock);
+
+        fake.incoming_verification("@oskar:matrix.org");
+        fake.dispatch(Action::CancelVerification);
+        assert_eq!(fake.snapshot().verify, VerifyState::NeedsUnlock);
+        fake.dispatch(Action::ConfirmEmojis);
+        assert_eq!(fake.snapshot().verify, VerifyState::NeedsUnlock);
+        fake.dispatch(Action::StartEmojiVerify);
+        fake.dispatch(Action::ConfirmEmojis);
+        assert_eq!(fake.snapshot().verify, VerifyState::Verified);
+    }
+
+    #[test]
+    fn fake_unlock_ignores_blank_keys() {
+        let mut fake = FakeBackend::new();
+        fake.dispatch(Action::UnlockWithKey("  ".into()));
+        assert_eq!(fake.snapshot().verify, VerifyState::NeedsUnlock);
+        fake.dispatch(Action::UnlockWithKey("EsTc abcd".into()));
+        assert_eq!(fake.snapshot().verify, VerifyState::Verified);
     }
 }

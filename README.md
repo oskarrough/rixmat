@@ -25,6 +25,8 @@ scripts/dev-server.sh start
 scripts/dev-server.sh user alice secret123
 ```
 
+Make a second one, say `bob`, to invite and chat with yourself.
+
 Start RIXMAX:
 
 ```sh
@@ -56,6 +58,24 @@ RIXMAX remembers you next time. Click "Sign out" at the top right to forget you.
 
 Your saved sign-in and messages live in `~/.local/share/rixmax`. Delete that folder to start fresh.
 
+## Using it
+
+- The buttons at the top turn Spaces, Invites, Threads, the Verify banner and Debug on and off.
+- The `+` next to "Rooms" makes a room (encrypted unless you untick it) or a space.
+- Type a Matrix ID like `@bob:localhost` in the Invite box at the top of a room and press Enter.
+- Click `+👍` under a message to react, or a reaction to add or take back yours.
+- Type `/gif cats` and press Enter to pick a GIF. Set `GIPHY_API_KEY` to search Giphy directly.
+- With Debug on, click a message to see the raw event.
+
+## Checking it against the test server
+
+With the server running and both `alice` and `bob` made (password `secret123`):
+
+```sh
+cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1
+scripts/dev-server.sh reset
+```
+
 ## Screenshots without a window
 
 ```sh
@@ -63,4 +83,4 @@ cargo run -- --snap snaps/default.png
 cargo run -- --snap snaps/signin.png --scene signin
 ```
 
-Other scenes: `sas`, `minimal`, `signin-password`, `signing-in`. These always use pretend data.
+Other scenes: `debug`, `sas`, `minimal`, `signin-password`, `signing-in`. These always use pretend data.

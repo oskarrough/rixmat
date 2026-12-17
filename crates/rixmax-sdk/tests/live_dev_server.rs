@@ -1,9 +1,13 @@
-//! Signs in and out of a local dev server. Run with:
-//! `scripts/dev-server.sh start && scripts/dev-server.sh user alice secret123`
-//! `XDG_DATA_HOME=$(mktemp -d) cargo test -p rixmax-sdk --test live_dev_server -- --ignored`
+//! End-to-end checks against a local dev server. Run with:
+//! `scripts/dev-server.sh start`
+//! `scripts/dev-server.sh user alice secret123 && scripts/dev-server.sh user bob secret123`
+//! `XDG_DATA_HOME=$(mktemp -d) cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1`
 
-use rixmax_sdk::{Action, AuthState, Backend, MatrixBackend};
-use std::{sync::mpsc, time::Duration};
+use rixmax_sdk::{Action, AuthState, Backend, Feature, MatrixBackend, Message, Snapshot};
+use std::{
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 fn wait(backend: &MatrixBackend, rx: &mpsc::Receiver<()>, want: impl Fn(&AuthState) -> bool) -> AuthState {
     loop {
@@ -40,10 +44,125 @@ fn password_sign_in_restore_and_out() {
 
     // A fresh start restores the saved session once the old actor lets go of the store.
     drop(backend);
-    std::thread::sleep(Duration::from_secs(2));
-    let (mut backend, rx) = start();
-    let auth = wait(&backend, &rx, |a| !matches!(a, AuthState::Restoring));
+    let (mut backend, rx, auth) = (0..20)
+        .find_map(|_| {
+            std::thread::sleep(Duration::from_millis(500));
+            let (backend, rx) = start();
+            let auth = wait(&backend, &rx, |a| !matches!(a, AuthState::Restoring));
+            let busy = auth == AuthState::Failed("Data directory already in use".into());
+            (!busy).then_some((backend, rx, auth))
+        })
+        .expect("old session never let go of the store");
     assert_eq!(auth, AuthState::SignedIn);
     backend.dispatch(Action::SignOut);
     wait(&backend, &rx, |a| matches!(a, AuthState::SignedOut));
+}
+
+struct User {
+    backend: MatrixBackend,
+    rx: mpsc::Receiver<()>,
+    _dir: tempfile::TempDir,
+}
+
+impl User {
+    fn sign_in(name: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let backend = MatrixBackend::with_data_dir(dir.path().join("rixmax"), move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+        let mut user = Self { backend, rx, _dir: dir };
+        user.until(&format!("{name} signed out"), |s| s.auth == AuthState::SignedOut);
+        user.backend.dispatch(Action::SignInPassword {
+            homeserver: "http://127.0.0.1:6167".into(),
+            username: name.into(),
+            password: "secret123".into(),
+        });
+        user.until(&format!("{name} signed in"), |s| s.auth == AuthState::SignedIn);
+        user.backend.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+        user.until("debug on", |s| s.features.debug_inspector);
+        user
+    }
+
+    fn act(&mut self, action: Action) {
+        self.backend.dispatch(action);
+    }
+
+    /// Waits for `want`, failing on any surfaced error.
+    fn until(&mut self, what: &str, want: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let snap = self.backend.snapshot();
+            assert_eq!(snap.last_error, None, "while waiting for {what}");
+            if let AuthState::Failed(e) = &snap.auth {
+                panic!("{what}: {e}");
+            }
+            if want(&snap) {
+                return snap;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "timed out waiting for {what} at {:?}", snap.auth);
+            let _ = self.rx.recv_timeout(left.min(Duration::from_millis(500)));
+        }
+    }
+
+    fn sign_out(mut self) {
+        self.act(Action::SignOut);
+        self.until("signed out", |s| s.auth == AuthState::SignedOut);
+    }
+}
+
+fn find<'a>(snap: &'a Snapshot, body: &str) -> Option<&'a Message> {
+    snap.messages.iter().find(|m| m.body == body && m.id.starts_with('$'))
+}
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn two_users_talk_in_an_encrypted_room() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let name = format!("e2e-{}", std::process::id());
+
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: true, space_id: None });
+    let snap = alice.until("room created", |s| {
+        s.active_room_info().is_some_and(|r| r.name == name && r.encrypted)
+    });
+    let room_id = snap.active_room.unwrap();
+    alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+    bob.act(Action::AcceptInvite(room_id.clone()));
+    bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id));
+    bob.act(Action::SendMessage { room_id: room_id.clone(), body: "hello alice".into(), thread_root: None });
+    let snap = bob.until("message echoed", |s| find(s, "hello alice").is_some());
+    let root = find(&snap, "hello alice").unwrap().id.clone();
+    bob.act(Action::ToggleReaction { room_id: room_id.clone(), event_id: root.clone(), key: "👍".into() });
+    bob.act(Action::SendMessage {
+        room_id: room_id.clone(),
+        body: "in a thread".into(),
+        thread_root: Some(root.clone()),
+    });
+
+    let snap = alice.until("bob's message, reaction and reply", |s| {
+        find(s, "hello alice").is_some_and(|m| {
+            m.reactions.iter().any(|r| r.key == "👍" && r.count == 1 && !r.by_me)
+                && s.thread_reply_count(&m.id) == 1
+        })
+    });
+    let m = find(&snap, "hello alice").unwrap();
+    assert_eq!(m.sender, "@bob:localhost");
+    let raw = m.raw_json.as_deref().expect("raw JSON with the inspector on");
+    // The inspector shows the decrypted event; the room itself only takes encrypted ones.
+    assert!(raw.contains("\"body\": \"hello alice\"") && raw.contains(&root), "{raw}");
+    assert!(snap.active_room_info().is_some_and(|r| r.encrypted));
+
+    alice.act(Action::OpenThread(Some(root.clone())));
+    let snap = alice.until("thread reply decrypted", |s| {
+        s.thread_messages().iter().any(|m| m.body == "in a thread" && m.sender == "@bob:localhost")
+    });
+    assert!(snap.messages.iter().all(|m| !m.body.starts_with("Unable to decrypt")));
+
+    bob.sign_out();
+    alice.sign_out();
 }

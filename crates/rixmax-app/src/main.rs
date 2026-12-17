@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
+mod gif_picker;
 mod signin;
 
+use gif_picker::GifPicker;
 use rixmax_sdk::{
-    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
+    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, MessageKind, Snapshot, VerifyState,
+    gif::parse_gif_command,
 };
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
-    Align, App, AppSpec, Color, Cursor, Cx, El, ScrollSpec, TextEdit, col, el, hairline, row, spacer, text,
-    text_input,
+    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, ScrollSpec, TextEdit, col, el, hairline, row, spacer,
+    text, text_input,
 };
 
 const COMPOSER_H: f32 = 36.0;
@@ -20,6 +23,17 @@ struct AppState {
     draft: TextEdit,
     thread_draft: TextEdit,
     recovery_key: TextEdit,
+    invite: TextEdit,
+    new_name: TextEdit,
+    creating: bool,
+    new_encrypted: bool,
+    /// Message whose raw event the debug inspector shows.
+    inspected: Option<String>,
+    gifs: GifPicker,
+    /// A failure on this side of the backend, such as a GIF search.
+    error: Option<String>,
+    /// Lets background work reach the UI; `None` with fake data.
+    handle: Option<AppHandle<AppState>>,
 }
 
 impl Default for AppState {
@@ -37,7 +51,61 @@ impl AppState {
             draft: TextEdit::default(),
             thread_draft: TextEdit::default(),
             recovery_key: TextEdit::default(),
+            invite: TextEdit::default(),
+            new_name: TextEdit::default(),
+            creating: false,
+            new_encrypted: true,
+            inspected: None,
+            gifs: GifPicker::Closed,
+            error: None,
+            handle: None,
         }
+    }
+
+    fn error(&self) -> Option<&str> {
+        self.error.as_deref().or(self.snap.last_error.as_deref())
+    }
+
+    fn dismiss_error(&mut self) {
+        self.error = None;
+        self.dispatch(Action::DismissError);
+    }
+
+    fn create(&mut self, space: bool) {
+        let name = self.new_name.text.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        self.new_name.replace_text("");
+        self.creating = false;
+        self.dispatch(if space {
+            Action::CreateSpace { name }
+        } else {
+            Action::CreateRoom {
+                name,
+                encrypted: self.new_encrypted,
+                space_id: self.snap.active_space.clone(),
+            }
+        });
+    }
+
+    fn invite(&mut self) {
+        let user_id = self.invite.text.trim().to_owned();
+        let Some(room_id) = self.snap.active_room.clone() else {
+            return;
+        };
+        if user_id.is_empty() {
+            return;
+        }
+        self.invite.replace_text("");
+        self.dispatch(Action::InviteUser { room_id, user_id });
+    }
+
+    fn react(&mut self, event_id: String, key: &str) {
+        let Some(room_id) = self.snap.active_room.clone() else {
+            return;
+        };
+        self.dispatch(Action::ToggleReaction { room_id, event_id, key: key.into() });
     }
 
     fn refresh(&mut self) {
@@ -63,6 +131,9 @@ impl AppState {
             return;
         }
         self.draft.replace_text("");
+        if let Some(query) = parse_gif_command(&body) {
+            return self.search_gifs(query);
+        }
         self.dispatch(Action::SendMessage {
             room_id,
             body,
@@ -129,8 +200,9 @@ fn top_bar(s: &AppState, t: Theme, dark: bool) -> El {
     let f = &s.snap.features;
     let status = match &s.snap.verify {
         VerifyState::Verified => "Verified",
-        VerifyState::ComparingEmojis(_) => "Verifying",
-        VerifyState::NeedsUnlock => "Unverified",
+        VerifyState::ComparingEmojis(_) | VerifyState::Waiting => "Verifying",
+        VerifyState::IncomingRequest { .. } => "Verification request",
+        VerifyState::NeedsUnlock | VerifyState::Failed(_) => "Unverified",
     };
     row()
         .key("top-bar")
@@ -143,21 +215,18 @@ fn top_bar(s: &AppState, t: Theme, dark: bool) -> El {
         .child(text("RIXMAX").font(type_::TITLE).color(t.text))
         .child(text(format!("{} · {}", s.snap.user_id, status)).font(type_::LABEL).color(t.text_secondary))
         .child(spacer())
-        .child(
-            pill_btn("feat-spaces", "Spaces", f.spaces, t, dark)
-                .on_press(|s: &mut AppState| s.dispatch(Action::ToggleFeature(Feature::Spaces))),
-        )
-        .child(
-            pill_btn("feat-invites", "Invites", f.invites, t, dark)
-                .on_press(|s: &mut AppState| s.dispatch(Action::ToggleFeature(Feature::Invites))),
-        )
-        .child(
-            pill_btn("feat-threads", "Threads", f.threads, t, dark)
-                .on_press(|s: &mut AppState| s.dispatch(Action::ToggleFeature(Feature::Threads))),
-        )
-        .child(
-            pill_btn("feat-verify", "Verify", f.verify_banner, t, dark)
-                .on_press(|s: &mut AppState| s.dispatch(Action::ToggleFeature(Feature::VerifyBanner))),
+        .children(
+            [
+                ("feat-spaces", "Spaces", Feature::Spaces, f.spaces),
+                ("feat-invites", "Invites", Feature::Invites, f.invites),
+                ("feat-threads", "Threads", Feature::Threads, f.threads),
+                ("feat-verify", "Verify", Feature::VerifyBanner, f.verify_banner),
+                ("feat-debug", "Debug", Feature::DebugInspector, f.debug_inspector),
+            ]
+            .map(|(key, label, feature, on)| {
+                pill_btn(key, label, on, t, dark)
+                    .on_press(move |s: &mut AppState| s.dispatch(Action::ToggleFeature(feature)))
+            }),
         )
         .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
         .child(
@@ -252,8 +321,22 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
         }
     }
 
-    let rooms_label = text("Rooms").font(type_::LABEL).color(t.text_secondary);
-    list = list.child(if show_invites { rooms_label.pt(10.0) } else { rooms_label });
+    let rooms_header = row()
+        .w_full()
+        .center_y()
+        .child(text("Rooms").font(type_::LABEL).color(t.text_secondary))
+        .child(spacer())
+        .child(
+            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t, dark)
+                .h(22.0)
+                .px(8.0)
+                .help(if s.creating { "Cancel" } else { "New room or space" })
+                .on_press(|s: &mut AppState| s.creating = !s.creating),
+        );
+    list = list.child(if show_invites { rooms_header.pt(10.0) } else { rooms_header });
+    if s.creating {
+        list = list.child(create_form(s, t, dark));
+    }
     for room in s.snap.visible_rooms() {
         let id = room.id.clone();
         let selected = s.snap.active_room.as_deref() == Some(room.id.as_str());
@@ -295,6 +378,48 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
         .child(list)
 }
 
+fn create_form(s: &AppState, t: Theme, dark: bool) -> El {
+    col()
+        .key("create-form")
+        .w_full()
+        .gap(6.0)
+        .pb(6.0)
+        .child(
+            field(&s.new_name, "new-name-input", "Name", "Name".into(), t, dark)
+                .w_full()
+                .on_edit(|s: &mut AppState| &mut s.new_name)
+                .on_submit(|s: &mut AppState, _| s.create(false)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    pill_btn("new-encrypted", "Encrypted", s.new_encrypted, t, dark)
+                        .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
+                )
+                .child(spacer())
+                .child(pill_btn("create-space", "Space", false, t, dark).on_press(|s: &mut AppState| s.create(true)))
+                .child(pill_btn("create-room", "Room", true, t, dark).on_press(|s: &mut AppState| s.create(false))),
+        )
+}
+
+fn error_bar(s: &AppState, t: Theme, dark: bool) -> Option<El> {
+    let message = s.error()?;
+    Some(
+        row()
+            .key("error-bar")
+            .w_full()
+            .px(16.0)
+            .py(8.0)
+            .gap(10.0)
+            .center_y()
+            .fill(signin::danger(dark).alpha(0.14))
+            .child(text(message.to_owned()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
+            .child(pill_btn("dismiss-error", "Dismiss", false, t, dark).on_press(|s: &mut AppState| s.dismiss_error())),
+    )
+}
+
 fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
     if !s.snap.features.verify_banner {
         return None;
@@ -334,38 +459,121 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                         .on_press(|s: &mut AppState| s.dispatch(Action::StartEmojiVerify)),
                 ),
         ),
+        VerifyState::IncomingRequest { sender, .. } => Some(
+            row()
+                .key("verify-incoming")
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .fill(accent.alpha(0.14))
+                .child(
+                    text(format!("{sender} wants to verify from another device."))
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .wrap(),
+                )
+                .child(
+                    pill_btn("decline-verify", "Decline", false, t, dark)
+                        .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
+                )
+                .child(
+                    pill_btn("accept-verify", "Verify", true, t, dark)
+                        .on_press(|s: &mut AppState| s.dispatch(Action::AcceptVerification)),
+                ),
+        ),
+        VerifyState::Failed(msg) => Some(
+            row()
+                .key("verify-failed")
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .fill(accent.alpha(0.12))
+                .child(text(msg.clone()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
+                .child(
+                    pill_btn("dismiss-verify", "Dismiss", true, t, dark)
+                        .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
+                ),
+        ),
+        VerifyState::Waiting => Some(
+            row()
+                .key("verify-waiting")
+                .w_full()
+                .px(16.0)
+                .py(10.0)
+                .gap(10.0)
+                .center_y()
+                .fill(accent.alpha(0.12))
+                .child(
+                    text("Waiting for your other device…")
+                        .font(type_::LABEL)
+                        .color(t.text)
+                        .grow(1.0)
+                        .shrink()
+                        .wrap(),
+                )
+                .child(
+                    pill_btn("cancel-verify", "Cancel", false, t, dark)
+                        .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
+                ),
+        ),
         VerifyState::ComparingEmojis(emojis) => {
-            let labels = emojis
-                .iter()
-                .map(|(sym, name)| format!("{sym} {name}"))
-                .collect::<Vec<_>>()
-                .join("  ");
+            let emojis = row().gap(2.0).children(emojis.iter().map(|(sym, name)| {
+                col()
+                    .w(60.0)
+                    .gap(2.0)
+                    .items_center()
+                    .child(text(sym.clone()).font(rune::TextStyle::new(22.0, 400.0)))
+                    .child(text(name.clone()).font(type_::LABEL).color(t.text_secondary))
+            }));
             Some(
-                row()
+                col()
                     .key("verify-sas")
                     .w_full()
                     .px(16.0)
                     .py(10.0)
-                    .gap(10.0)
-                    .center_y()
+                    .gap(8.0)
                     .fill(accent.alpha(0.14))
-                    .child(text(labels).font(type_::BODY).color(t.text).grow(1.0).shrink().wrap())
+                    .child(text("Do these match your other device?").font(type_::LABEL).color(t.text))
+                    .child(emojis)
                     .child(
-                        pill_btn("confirm-sas", "They match", true, t, dark)
-                            .on_press(|s: &mut AppState| s.dispatch(Action::ConfirmEmojis)),
+                        row()
+                            .w_full()
+                            .gap(8.0)
+                            .child(spacer())
+                            .child(
+                                pill_btn("mismatch-sas", "They don't match", false, t, dark)
+                                    .on_press(|s: &mut AppState| s.dispatch(Action::MismatchEmojis)),
+                            )
+                            .child(
+                                pill_btn("confirm-sas", "They match", true, t, dark)
+                                    .on_press(|s: &mut AppState| s.dispatch(Action::ConfirmEmojis)),
+                            ),
                     ),
             )
         }
     }
 }
 
-fn message_row(m: &Message, reply_count: usize, show_threads: bool, t: Theme, dark: bool) -> El {
-    let id = m.id.clone();
+const QUICK_REACTION: &str = "👍";
+
+/// One message: sender and time, body (or an image badge), reactions, thread
+/// link, and the raw event when the debug inspector has it open.
+fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool) -> El {
+    let debug = s.snap.features.debug_inspector;
+    let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
     let mut card = col()
         .key(format!("msg-{}", m.id))
         .w_full()
-        .gap(3.0)
+        .gap(4.0)
         .py(4.0)
+        .px(6.0)
+        .radius(radius::SM)
         .child(
             row()
                 .gap(8.0)
@@ -373,22 +581,96 @@ fn message_row(m: &Message, reply_count: usize, show_threads: bool, t: Theme, da
                 .child(text(m.sender.clone()).font(type_::LABEL).color(t.text))
                 .child(text(m.time.clone()).font(type_::LABEL).color(t.text_secondary)),
         )
-        .child(text(m.body.clone()).font(type_::BODY).color(t.text).wrap());
+        .child(message_body(m, t, dark));
+    if debug {
+        let id = m.id.clone();
+        card = card
+            .cursor(Cursor::Pointer)
+            .hover_fill(t.hover)
+            .fill(if inspected { t.control_off } else { Color::TRANSPARENT })
+            .on_press(move |s: &mut AppState| {
+                s.inspected = if s.inspected.as_ref() == Some(&id) { None } else { Some(id.clone()) };
+            });
+    }
 
-    if show_threads {
-        let label = if reply_count > 0 {
-            format!("{reply_count} {}", if reply_count == 1 { "reply" } else { "replies" })
-        } else {
-            "Reply in thread".into()
+    let mut actions = row().gap(6.0).center_y();
+    for r in &m.reactions {
+        let (id, key) = (m.id.clone(), r.key.clone());
+        actions = actions.child(
+            pill_btn(&format!("react-{}-{}", m.id, r.key), &format!("{} {}", r.key, r.count), r.by_me, t, dark)
+                .h(22.0)
+                .px(8.0)
+                .on_press(move |s: &mut AppState| s.react(id.clone(), &key)),
+        );
+    }
+    if !m.reactions.iter().any(|r| r.key == QUICK_REACTION) {
+        let id = m.id.clone();
+        actions = actions.child(
+            pill_btn(&format!("quick-react-{}", m.id), &format!("+{QUICK_REACTION}"), false, t, dark)
+                .h(22.0)
+                .px(8.0)
+                .fill(Color::TRANSPARENT)
+                .help("React")
+                .on_press(move |s: &mut AppState| s.react(id.clone(), QUICK_REACTION)),
+        );
+    }
+    if !in_thread && s.snap.features.threads {
+        let replies = s.snap.thread_reply_count(&m.id);
+        let label = match replies {
+            0 => "Reply in thread".to_owned(),
+            1 => "1 reply".to_owned(),
+            n => format!("{n} replies"),
         };
+        let id = m.id.clone();
+        actions = actions.child(
+            pill_btn(&format!("open-thread-{}", m.id), &label, replies > 0, t, dark)
+                .h(22.0)
+                .px(8.0)
+                .fill(if replies > 0 { tok::accent(0, dark).alpha(0.22) } else { Color::TRANSPARENT })
+                .on_press(move |s: &mut AppState| s.dispatch(Action::OpenThread(Some(id.clone())))),
+        );
+    }
+    card = card.child(actions);
+
+    if inspected {
+        let raw = m.raw_json.clone().unwrap_or_else(|| "No raw event for this message yet.".into());
         card = card.child(
-            row().child(
-                pill_btn(&format!("open-thread-{}", m.id), &label, reply_count > 0, t, dark)
-                    .on_press(move |s: &mut AppState| s.dispatch(Action::OpenThread(Some(id.clone())))),
-            ),
+            el().key(format!("raw-{}", m.id))
+                .w_full()
+                .padding(10.0)
+                .radius(radius::SM)
+                .fill(t.bg)
+                .border(1.0, t.card_border)
+                .child(text(raw).font(type_::LABEL.mono()).color(t.text).wrap().selectable(true)),
         );
     }
     card
+}
+
+fn message_body(m: &Message, t: Theme, dark: bool) -> El {
+    let MessageKind::Image { mime, width, height, .. } = &m.kind else {
+        return text(m.body.clone()).font(type_::BODY).color(t.text).wrap();
+    };
+    let badge = if mime.as_deref() == Some("image/gif") { "GIF" } else { "Image" };
+    let mut r = row()
+        .gap(8.0)
+        .center_y()
+        .padding(8.0)
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .w_fit()
+        .child(
+            el().px(6.0)
+                .py(2.0)
+                .radius(radius::SM)
+                .fill(tok::accent(0, dark))
+                .child(text(badge).font(type_::LABEL).color(Color::WHITE)),
+        )
+        .child(text(m.body.clone()).font(type_::BODY).color(t.text).shrink().truncate());
+    if let (Some(w), Some(h)) = (width, height) {
+        r = r.child(text(format!("{w}×{h}")).font(type_::LABEL).color(t.text_secondary));
+    }
+    r
 }
 
 fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
@@ -400,8 +682,7 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
 
     let mut feed = col().w_full().gap(10.0).padding(16.0);
     for m in s.snap.timeline_messages() {
-        let replies = s.snap.thread_reply_count(&m.id);
-        feed = feed.child(message_row(m, replies, s.snap.features.threads, t, dark));
+        feed = feed.child(message_row(s, m, false, t, dark));
     }
 
     let composer = row()
@@ -411,7 +692,7 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
         .gap(8.0)
         .center_y()
         .child(
-            field(&s.draft, "draft-input", "Message", format!("Message {title}"), t, dark)
+            field(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t, dark)
                 .grow(1.0)
                 .shrink()
                 .on_edit(|s: &mut AppState| &mut s.draft)
@@ -425,18 +706,11 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
         .shrink()
         .h_full()
         .min_h(0.0)
-        .child(
-            row()
-                .w_full()
-                .h(42.0)
-                .px(16.0)
-                .center_y()
-                .child(text(title).font(type_::TITLE).color(t.text)),
-        )
+        .child(room_header(s, title, t, dark))
         .child(hairline(t.card_border));
 
-    if let Some(banner) = verify_banner(s, t, dark) {
-        pane = pane.child(banner).child(hairline(t.card_border));
+    for bar in [error_bar(s, t, dark), verify_banner(s, t, dark)].into_iter().flatten() {
+        pane = pane.child(bar).child(hairline(t.card_border));
     }
 
     pane.child(
@@ -449,13 +723,40 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
             .child(feed),
     )
     .child(hairline(t.card_border))
+    .children(gif_picker::strip(s, t, dark))
     .child(composer)
+}
+
+fn room_header(s: &AppState, title: String, t: Theme, dark: bool) -> El {
+    let room = s.snap.active_room_info();
+    let mut header = row()
+        .key("room-header")
+        .w_full()
+        .h(46.0)
+        .px(16.0)
+        .gap(8.0)
+        .center_y()
+        .child(text(title).font(type_::TITLE).color(t.text).shrink().truncate());
+    if room.is_some_and(|r| r.encrypted) {
+        header = header.child(text("Encrypted").font(type_::LABEL).color(t.text_secondary));
+    }
+    header = header.child(spacer());
+    if room.is_some() {
+        header = header.child(
+            field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t, dark)
+                .w(200.0)
+                .h(28.0)
+                .on_edit(|s: &mut AppState| &mut s.invite)
+                .on_submit(|s: &mut AppState, _| s.invite()),
+        );
+    }
+    header
 }
 
 fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
     let mut feed = col().w_full().gap(10.0).padding(14.0);
     for m in s.snap.thread_messages() {
-        feed = feed.child(message_row(m, 0, false, t, dark));
+        feed = feed.child(message_row(s, m, true, t, dark));
     }
 
     col()
@@ -539,10 +840,20 @@ fn spec() -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
             ("sas", |s| s.dispatch(Action::StartEmojiVerify)),
+            ("debug", |s| {
+                s.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+                s.dispatch(Action::OpenThread(None));
+                s.search_gifs("party");
+                s.inspected = Some("m2".into());
+                s.creating = true;
+                s.dispatch(Action::DismissError);
+                s.snap.last_error = Some("Cannot invite @bob:localhost: User not found".into());
+            }),
             ("minimal", |s| {
                 s.dispatch(Action::ToggleFeature(Feature::Spaces));
                 s.dispatch(Action::ToggleFeature(Feature::Invites));
                 s.dispatch(Action::ToggleFeature(Feature::Threads));
+                s.dispatch(Action::StartEmojiVerify);
                 s.dispatch(Action::ConfirmEmojis);
             }),
             ("signin", |s| s.dispatch(Action::SignOut)),
@@ -576,9 +887,10 @@ fn main() {
     }
     let handle = app.handle();
     app.init(move || {
-        let backend = MatrixBackend::new(move || handle.update(|s: &mut AppState, _| s.refresh()))
+        let ui = handle.clone();
+        let backend = MatrixBackend::new(move || ui.update(|s: &mut AppState, _| s.refresh()))
             .expect("start the Matrix backend thread");
-        AppState::new(Box::new(backend))
+        AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) }
     })
     .run();
 }
@@ -637,6 +949,69 @@ mod tests {
         rt.click("send-main");
         assert_eq!(rt.state.snap.timeline_messages().len(), before + 1);
         assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn create_invite_react_and_inspect() {
+        let mut rt = rt();
+        rt.click("new-toggle");
+        rt.frame(1.0 / 60.0);
+        rt.state.new_name.replace_text("#ops");
+        rt.click("new-encrypted");
+        rt.click("create-room");
+        let room = rt.state.snap.active_room_info().unwrap();
+        assert!(room.name == "#ops" && !room.encrypted);
+        assert!(!rt.state.creating);
+
+        rt.click("room-r-general");
+        rt.frame(1.0 / 60.0);
+        rt.click("quick-react-m1");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.snap.messages[0].reactions.len(), 1);
+        rt.click("react-m1-👍");
+        assert!(rt.state.snap.messages[0].reactions.is_empty());
+
+        rt.state.invite.replace_text("@bob:localhost");
+        rt.state.invite();
+        assert!(rt.state.invite.text.is_empty());
+
+        rt.click("feat-debug");
+        rt.frame(1.0 / 60.0);
+        rt.click("msg-m1");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("raw-m1").is_some());
+        rt.click("msg-m1");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("raw-m1").is_none());
+    }
+
+    #[test]
+    fn gif_command_offers_picks_and_sends_one() {
+        let mut rt = rt();
+        rt.state.draft.replace_text("/gif cats");
+        rt.click("send-main");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("gif-strip").is_some());
+        assert!(rt.state.draft.text.is_empty());
+        rt.click("gif-pick-1");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("gif-strip").is_none());
+        let sent = rt.state.snap.messages.last().unwrap();
+        assert_eq!(sent.body, "cats thumbs up");
+        assert!(matches!(&sent.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/gif"));
+    }
+
+    #[test]
+    fn errors_show_until_dismissed() {
+        let mut rt = rt();
+        rt.state.error = Some("GIF search failed".into());
+        // Direct state edits don't rerun the view; any click does.
+        rt.click("feat-debug");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("error-bar").is_some());
+        rt.click("dismiss-error");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("error-bar").is_none());
     }
 
     #[test]
