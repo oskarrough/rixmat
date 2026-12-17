@@ -18,8 +18,8 @@ use rixmat_sdk::{
 };
 use rune::tok::{radius, type_};
 use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el,
-    hairline, row, spacer, text, text_input,
+    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, Spring, TextEdit, Tx, col,
+    el, hairline, row, spacer, text, text_input,
 };
 use std::path::PathBuf;
 use theme::{Colors, ThemeDoc};
@@ -957,6 +957,11 @@ fn thread_pane(s: &AppState, t: Colors) -> El {
         )
 }
 
+/// Colour changes (a selected row, a toggled feature): Rune's default is a 0.3 s spring that
+/// takes ~0.7 s to rest. Layout, entrances and exits land at once (`instant_changes` on the
+/// root), as Zed's do; hover keeps Rune's instant-on, 0.1 s-off fade.
+const UI_MOTION: Spring = Spring::new(0.12, 0.0);
+
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = theme::resolve(&s.theme, cx.system_dark());
     if s.snap.auth != AuthState::SignedIn {
@@ -976,6 +981,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .w_full()
         .h_full()
         .fill(t.bg)
+        .motion(UI_MOTION)
+        .instant_changes()
         // Global shortcuts from inside a field or any focused control; `AppSpec::on_key` covers no focus.
         .on_key_preview(on_key)
         .child(top_bar(s, t))

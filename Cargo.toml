@@ -25,6 +25,14 @@ unwrap_used = "deny"
 expect_used = "deny"
 dbg_macro = "deny"
 
+# Unoptimised Rune paints ~50x slower, and on the CPU renderer (WSLg, no GPU) that is
+# 80 ms a frame: optimise dependencies always, our own crates lightly.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 strip = true
