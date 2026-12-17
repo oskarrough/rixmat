@@ -4,7 +4,8 @@
 use crate::{AppState, pill_btn};
 use rixmax_sdk::Action;
 use rixmax_sdk::gif::{self, GifClient, GifResult};
-use rune::tok::{Theme, type_};
+use crate::theme::Colors;
+use rune::tok::type_;
 use rune::{El, row, spacer, text};
 
 const PICKS: usize = 4;
@@ -106,9 +107,9 @@ fn fake_results(query: &str) -> Vec<GifResult> {
 }
 
 /// The strip above the composer, or nothing while the picker is closed.
-pub fn strip(s: &AppState, t: Theme, dark: bool) -> Option<El> {
+pub fn strip(s: &AppState, t: Colors) -> Option<El> {
     let bar = row().key("gif-strip").w_full().px(12.0).pt(10.0).gap(6.0).center_y();
-    let close = pill_btn("gif-close", "Close", false, t, dark)
+    let close = pill_btn("gif-close", "Close", false, t)
         .on_press(|s: &mut AppState| s.gifs = GifPicker::Closed);
     match &s.gifs {
         GifPicker::Closed => None,
@@ -121,7 +122,7 @@ pub fn strip(s: &AppState, t: Theme, dark: bool) -> Option<El> {
             let mut bar = bar.child(text(format!("GIF · {q}")).font(type_::LABEL).color(t.text_secondary));
             for (i, gif) in results.iter().take(PICKS).enumerate() {
                 bar = bar.child(
-                    pill_btn(&format!("gif-pick-{i}"), &short(&gif.title), false, t, dark)
+                    pill_btn(&format!("gif-pick-{i}"), &short(&gif.title), false, t)
                         .on_press(move |s: &mut AppState| s.pick_gif(i)),
                 );
             }

@@ -1,18 +1,23 @@
 #![forbid(unsafe_code)]
 
 mod gif_picker;
+mod palette;
+mod prefs;
 mod signin;
+mod theme;
 
 use gif_picker::GifPicker;
 use rixmax_sdk::{
     Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, MessageKind, Snapshot, VerifyState,
     gif::parse_gif_command,
 };
-use rune::tok::{self, Theme, radius, type_};
+use rune::tok::{radius, type_};
 use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, ScrollSpec, TextEdit, col, el, hairline, row, spacer,
-    text, text_input,
+    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, hairline,
+    row, spacer, text, text_input,
 };
+use std::path::PathBuf;
+use theme::{Colors, ThemeDoc};
 
 const COMPOSER_H: f32 = 36.0;
 
@@ -34,6 +39,10 @@ struct AppState {
     error: Option<String>,
     /// Lets background work reach the UI; `None` with fake data.
     handle: Option<AppHandle<AppState>>,
+    palette: palette::Palette,
+    theme: ThemeDoc,
+    /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
+    prefs_path: Option<PathBuf>,
 }
 
 impl Default for AppState {
@@ -59,7 +68,55 @@ impl AppState {
             gifs: GifPicker::Closed,
             error: None,
             handle: None,
+            palette: palette::Palette::default(),
+            theme: ThemeDoc::default(),
+            prefs_path: None,
         }
+    }
+
+    /// Reads saved preferences from `path`, applies them, and saves there from now on.
+    fn with_prefs(mut self, path: PathBuf) -> Self {
+        match prefs::load(&path) {
+            Ok(saved) => {
+                self.theme = saved.theme();
+                if let Some(flags) = &saved.features {
+                    let want = rixmax_sdk::Features::from(flags);
+                    for feature in [
+                        Feature::Spaces,
+                        Feature::Invites,
+                        Feature::Threads,
+                        Feature::VerifyBanner,
+                        Feature::DebugInspector,
+                    ] {
+                        if feature_on(&self.snap.features, feature) != feature_on(&want, feature) {
+                            self.dispatch(Action::ToggleFeature(feature));
+                        }
+                    }
+                }
+            }
+            Err(e) => self.error = Some(e),
+        }
+        self.prefs_path = Some(path);
+        self
+    }
+
+    fn save_prefs(&mut self) {
+        let Some(path) = &self.prefs_path else {
+            return;
+        };
+        if let Err(e) = prefs::save(path, &prefs::Prefs::new(&self.theme, &self.snap.features)) {
+            self.error = Some(e);
+        }
+    }
+
+    fn toggle(&mut self, feature: Feature) {
+        self.dispatch(Action::ToggleFeature(feature));
+        self.save_prefs();
+    }
+
+    fn set_theme(&mut self, theme: ThemeDoc) {
+        self.theme = theme;
+        self.save_prefs();
     }
 
     fn error(&self) -> Option<&str> {
@@ -160,8 +217,18 @@ impl AppState {
     }
 }
 
-fn pill_btn(key: &str, label: &str, active: bool, t: Theme, dark: bool) -> El {
-    let accent = tok::accent(0, dark);
+fn feature_on(f: &rixmax_sdk::Features, feature: Feature) -> bool {
+    match feature {
+        Feature::Spaces => f.spaces,
+        Feature::Invites => f.invites,
+        Feature::Threads => f.threads,
+        Feature::VerifyBanner => f.verify_banner,
+        Feature::DebugInspector => f.debug_inspector,
+    }
+}
+
+fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
+    let accent = t.accent;
     let bg = if active { accent.alpha(0.22) } else { t.control_off };
     let fg = if active { accent } else { t.text_secondary };
     el().key(key.to_owned())
@@ -180,7 +247,7 @@ fn pill_btn(key: &str, label: &str, active: bool, t: Theme, dark: bool) -> El {
         .child(text(label.to_owned()).font(type_::LABEL).color(fg))
 }
 
-fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Theme, dark: bool) -> El {
+fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors) -> El {
     text_input(edit, type_::BODY)
         .key(key.to_owned())
         .label(label.to_owned())
@@ -193,10 +260,10 @@ fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Theme,
         .radius(radius::SM)
         .fill(t.bg)
         .border(1.0, t.card_border)
-        .focus_border(tok::accent(0, dark))
+        .focus_border(t.accent)
 }
 
-fn top_bar(s: &AppState, t: Theme, dark: bool) -> El {
+fn top_bar(s: &AppState, t: Colors) -> El {
     let f = &s.snap.features;
     let status = match &s.snap.verify {
         VerifyState::Verified => "Verified",
@@ -215,6 +282,14 @@ fn top_bar(s: &AppState, t: Theme, dark: bool) -> El {
         .child(text("RIXMAX").font(type_::TITLE).color(t.text))
         .child(text(format!("{} · {}", s.snap.user_id, status)).font(type_::LABEL).color(t.text_secondary))
         .child(spacer())
+        .child(
+            pill_btn("palette-open", &format!("Search  {}", palette::shortcut_label()), false, t)
+                .fill(Color::TRANSPARENT)
+                .border(1.0, t.card_border)
+                .help("Jump to a room, person or action")
+                .on_press(|s: &mut AppState, tx: &mut Tx| s.open_palette(tx)),
+        )
+        .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
         .children(
             [
                 ("feat-spaces", "Spaces", Feature::Spaces, f.spaces),
@@ -224,19 +299,19 @@ fn top_bar(s: &AppState, t: Theme, dark: bool) -> El {
                 ("feat-debug", "Debug", Feature::DebugInspector, f.debug_inspector),
             ]
             .map(|(key, label, feature, on)| {
-                pill_btn(key, label, on, t, dark)
-                    .on_press(move |s: &mut AppState| s.dispatch(Action::ToggleFeature(feature)))
+                pill_btn(key, label, on, t)
+                    .on_press(move |s: &mut AppState| s.toggle(feature))
             }),
         )
         .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
         .child(
-            pill_btn("sign-out", "Sign out", false, t, dark)
+            pill_btn("sign-out", "Sign out", false, t)
                 .on_press(|s: &mut AppState| s.dispatch(Action::SignOut)),
         )
 }
 
-fn space_rail(s: &AppState, t: Theme, dark: bool) -> El {
-    let accent = tok::accent(0, dark);
+fn space_rail(s: &AppState, t: Colors) -> El {
+    let accent = t.accent;
     let all_active = s.snap.active_space.is_none();
     let mut rail = col()
         .key("space-rail")
@@ -257,7 +332,7 @@ fn space_rail(s: &AppState, t: Theme, dark: bool) -> El {
                 .radius(radius::MD)
                 .fill(if all_active { accent } else { t.control_off })
                 .on_press(|s: &mut AppState| s.dispatch(Action::SelectSpace(None)))
-                .child(text("All").font(type_::LABEL).color(if all_active { Color::WHITE } else { t.text })),
+                .child(text("All").font(type_::LABEL).color(if all_active { t.on_accent } else { t.text })),
         );
     for space in &s.snap.spaces {
         let id = space.id.clone();
@@ -274,14 +349,14 @@ fn space_rail(s: &AppState, t: Theme, dark: bool) -> El {
                 .radius(radius::MD)
                 .fill(if active { accent } else { t.control_off })
                 .on_press(move |s: &mut AppState| s.dispatch(Action::SelectSpace(Some(id.clone()))))
-                .child(text(space.badge.clone()).font(type_::TITLE).color(if active { Color::WHITE } else { t.text })),
+                .child(text(space.badge.clone()).font(type_::TITLE).color(if active { t.on_accent } else { t.text })),
         );
     }
     rail
 }
 
-fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
-    let accent = tok::accent(0, dark);
+fn room_sidebar(s: &AppState, t: Colors) -> El {
+    let accent = t.accent;
     let mut list = col().w_full().gap(4.0);
 
     let show_invites = s.snap.features.invites && !s.snap.invites.is_empty();
@@ -305,13 +380,13 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
                         row()
                             .gap(6.0)
                             .child(
-                                pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t, dark)
+                                pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t)
                                     .on_press(move |s: &mut AppState| {
                                         s.dispatch(Action::AcceptInvite(accept_id.clone()))
                                     }),
                             )
                             .child(
-                                pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t, dark)
+                                pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t)
                                     .on_press(move |s: &mut AppState| {
                                         s.dispatch(Action::DeclineInvite(decline_id.clone()))
                                     }),
@@ -327,7 +402,7 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
         .child(text("Rooms").font(type_::LABEL).color(t.text_secondary))
         .child(spacer())
         .child(
-            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t, dark)
+            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
                 .h(22.0)
                 .px(8.0)
                 .help(if s.creating { "Cancel" } else { "New room or space" })
@@ -335,7 +410,7 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
         );
     list = list.child(if show_invites { rooms_header.pt(10.0) } else { rooms_header });
     if s.creating {
-        list = list.child(create_form(s, t, dark));
+        list = list.child(create_form(s, t));
     }
     for room in s.snap.visible_rooms() {
         let id = room.id.clone();
@@ -361,7 +436,7 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
                     .py(2.0)
                     .radius(9.0)
                     .fill(accent)
-                    .child(text(room.unread.to_string()).font(type_::LABEL).color(Color::WHITE)),
+                    .child(text(room.unread.to_string()).font(type_::LABEL).color(t.on_accent)),
             );
         }
         list = list.child(r);
@@ -378,14 +453,14 @@ fn room_sidebar(s: &AppState, t: Theme, dark: bool) -> El {
         .child(list)
 }
 
-fn create_form(s: &AppState, t: Theme, dark: bool) -> El {
+fn create_form(s: &AppState, t: Colors) -> El {
     col()
         .key("create-form")
         .w_full()
         .gap(6.0)
         .pb(6.0)
         .child(
-            field(&s.new_name, "new-name-input", "Name", "Name".into(), t, dark)
+            field(&s.new_name, "new-name-input", "Name", "Name".into(), t)
                 .w_full()
                 .on_edit(|s: &mut AppState| &mut s.new_name)
                 .on_submit(|s: &mut AppState, _| s.create(false)),
@@ -395,16 +470,16 @@ fn create_form(s: &AppState, t: Theme, dark: bool) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(
-                    pill_btn("new-encrypted", "Encrypted", s.new_encrypted, t, dark)
+                    pill_btn("new-encrypted", "Encrypted", s.new_encrypted, t)
                         .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
                 )
                 .child(spacer())
-                .child(pill_btn("create-space", "Space", false, t, dark).on_press(|s: &mut AppState| s.create(true)))
-                .child(pill_btn("create-room", "Room", true, t, dark).on_press(|s: &mut AppState| s.create(false))),
+                .child(pill_btn("create-space", "Space", false, t).on_press(|s: &mut AppState| s.create(true)))
+                .child(pill_btn("create-room", "Room", true, t).on_press(|s: &mut AppState| s.create(false))),
         )
 }
 
-fn error_bar(s: &AppState, t: Theme, dark: bool) -> Option<El> {
+fn error_bar(s: &AppState, t: Colors) -> Option<El> {
     let message = s.error()?;
     Some(
         row()
@@ -414,17 +489,17 @@ fn error_bar(s: &AppState, t: Theme, dark: bool) -> Option<El> {
             .py(8.0)
             .gap(10.0)
             .center_y()
-            .fill(signin::danger(dark).alpha(0.14))
+            .fill(t.danger.alpha(0.14))
             .child(text(message.to_owned()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
-            .child(pill_btn("dismiss-error", "Dismiss", false, t, dark).on_press(|s: &mut AppState| s.dismiss_error())),
+            .child(pill_btn("dismiss-error", "Dismiss", false, t).on_press(|s: &mut AppState| s.dismiss_error())),
     )
 }
 
-fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
+fn verify_banner(s: &AppState, t: Colors) -> Option<El> {
     if !s.snap.features.verify_banner {
         return None;
     }
-    let accent = tok::accent(0, dark);
+    let accent = t.accent;
     match &s.snap.verify {
         VerifyState::Verified => None,
         VerifyState::NeedsUnlock => Some(
@@ -445,7 +520,7 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                         .wrap(),
                 )
                 .child(
-                    field(&s.recovery_key, "recovery-key-input", "Recovery key", "Recovery key".into(), t, dark)
+                    field(&s.recovery_key, "recovery-key-input", "Recovery key", "Recovery key".into(), t)
                         .w(180.0)
                         .on_edit(|s: &mut AppState| &mut s.recovery_key)
                         .on_submit(|s: &mut AppState, _| {
@@ -455,7 +530,7 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                         }),
                 )
                 .child(
-                    pill_btn("start-sas", "Verify with emojis", true, t, dark)
+                    pill_btn("start-sas", "Verify with emojis", true, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::StartEmojiVerify)),
                 ),
         ),
@@ -477,11 +552,11 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                         .wrap(),
                 )
                 .child(
-                    pill_btn("decline-verify", "Decline", false, t, dark)
+                    pill_btn("decline-verify", "Decline", false, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
                 )
                 .child(
-                    pill_btn("accept-verify", "Verify", true, t, dark)
+                    pill_btn("accept-verify", "Verify", true, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::AcceptVerification)),
                 ),
         ),
@@ -496,7 +571,7 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                 .fill(accent.alpha(0.12))
                 .child(text(msg.clone()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
                 .child(
-                    pill_btn("dismiss-verify", "Dismiss", true, t, dark)
+                    pill_btn("dismiss-verify", "Dismiss", true, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
                 ),
         ),
@@ -518,7 +593,7 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                         .wrap(),
                 )
                 .child(
-                    pill_btn("cancel-verify", "Cancel", false, t, dark)
+                    pill_btn("cancel-verify", "Cancel", false, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
                 ),
         ),
@@ -547,11 +622,11 @@ fn verify_banner(s: &AppState, t: Theme, dark: bool) -> Option<El> {
                             .gap(8.0)
                             .child(spacer())
                             .child(
-                                pill_btn("mismatch-sas", "They don't match", false, t, dark)
+                                pill_btn("mismatch-sas", "They don't match", false, t)
                                     .on_press(|s: &mut AppState| s.dispatch(Action::MismatchEmojis)),
                             )
                             .child(
-                                pill_btn("confirm-sas", "They match", true, t, dark)
+                                pill_btn("confirm-sas", "They match", true, t)
                                     .on_press(|s: &mut AppState| s.dispatch(Action::ConfirmEmojis)),
                             ),
                     ),
@@ -564,7 +639,7 @@ const QUICK_REACTION: &str = "👍";
 
 /// One message: sender and time, body (or an image badge), reactions, thread
 /// link, and the raw event when the debug inspector has it open.
-fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool) -> El {
+fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
     let debug = s.snap.features.debug_inspector;
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
     let mut card = col()
@@ -581,7 +656,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
                 .child(text(m.sender.clone()).font(type_::LABEL).color(t.text))
                 .child(text(m.time.clone()).font(type_::LABEL).color(t.text_secondary)),
         )
-        .child(message_body(m, t, dark));
+        .child(message_body(m, t));
     if debug {
         let id = m.id.clone();
         card = card
@@ -597,7 +672,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
     for r in &m.reactions {
         let (id, key) = (m.id.clone(), r.key.clone());
         actions = actions.child(
-            pill_btn(&format!("react-{}-{}", m.id, r.key), &format!("{} {}", r.key, r.count), r.by_me, t, dark)
+            pill_btn(&format!("react-{}-{}", m.id, r.key), &format!("{} {}", r.key, r.count), r.by_me, t)
                 .h(22.0)
                 .px(8.0)
                 .on_press(move |s: &mut AppState| s.react(id.clone(), &key)),
@@ -606,7 +681,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
     if !m.reactions.iter().any(|r| r.key == QUICK_REACTION) {
         let id = m.id.clone();
         actions = actions.child(
-            pill_btn(&format!("quick-react-{}", m.id), &format!("+{QUICK_REACTION}"), false, t, dark)
+            pill_btn(&format!("quick-react-{}", m.id), &format!("+{QUICK_REACTION}"), false, t)
                 .h(22.0)
                 .px(8.0)
                 .fill(Color::TRANSPARENT)
@@ -623,10 +698,10 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
         };
         let id = m.id.clone();
         actions = actions.child(
-            pill_btn(&format!("open-thread-{}", m.id), &label, replies > 0, t, dark)
+            pill_btn(&format!("open-thread-{}", m.id), &label, replies > 0, t)
                 .h(22.0)
                 .px(8.0)
-                .fill(if replies > 0 { tok::accent(0, dark).alpha(0.22) } else { Color::TRANSPARENT })
+                .fill(if replies > 0 { t.accent.alpha(0.22) } else { Color::TRANSPARENT })
                 .on_press(move |s: &mut AppState| s.dispatch(Action::OpenThread(Some(id.clone())))),
         );
     }
@@ -647,7 +722,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
     card
 }
 
-fn message_body(m: &Message, t: Theme, dark: bool) -> El {
+fn message_body(m: &Message, t: Colors) -> El {
     let MessageKind::Image { mime, width, height, .. } = &m.kind else {
         return text(m.body.clone()).font(type_::BODY).color(t.text).wrap();
     };
@@ -663,8 +738,8 @@ fn message_body(m: &Message, t: Theme, dark: bool) -> El {
             el().px(6.0)
                 .py(2.0)
                 .radius(radius::SM)
-                .fill(tok::accent(0, dark))
-                .child(text(badge).font(type_::LABEL).color(Color::WHITE)),
+                .fill(t.accent)
+                .child(text(badge).font(type_::LABEL).color(t.on_accent)),
         )
         .child(text(m.body.clone()).font(type_::BODY).color(t.text).shrink().truncate());
     if let (Some(w), Some(h)) = (width, height) {
@@ -673,7 +748,7 @@ fn message_body(m: &Message, t: Theme, dark: bool) -> El {
     r
 }
 
-fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
+fn timeline_pane(s: &AppState, t: Colors) -> El {
     let title = s
         .snap
         .active_room_info()
@@ -682,7 +757,7 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
 
     let mut feed = col().w_full().gap(10.0).padding(16.0);
     for m in s.snap.timeline_messages() {
-        feed = feed.child(message_row(s, m, false, t, dark));
+        feed = feed.child(message_row(s, m, false, t));
     }
 
     let composer = row()
@@ -692,13 +767,13 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
         .gap(8.0)
         .center_y()
         .child(
-            field(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t, dark)
+            field(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t)
                 .grow(1.0)
                 .shrink()
                 .on_edit(|s: &mut AppState| &mut s.draft)
                 .on_submit(|s: &mut AppState, _| s.send_main()),
         )
-        .child(pill_btn("send-main", "Send", true, t, dark).h(COMPOSER_H).px(14.0).on_press(|s: &mut AppState| s.send_main()));
+        .child(pill_btn("send-main", "Send", true, t).h(COMPOSER_H).px(14.0).on_press(|s: &mut AppState| s.send_main()));
 
     let mut pane = col()
         .key("timeline-pane")
@@ -706,10 +781,10 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
         .shrink()
         .h_full()
         .min_h(0.0)
-        .child(room_header(s, title, t, dark))
+        .child(room_header(s, title, t))
         .child(hairline(t.card_border));
 
-    for bar in [error_bar(s, t, dark), verify_banner(s, t, dark)].into_iter().flatten() {
+    for bar in [error_bar(s, t), verify_banner(s, t)].into_iter().flatten() {
         pane = pane.child(bar).child(hairline(t.card_border));
     }
 
@@ -723,11 +798,11 @@ fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
             .child(feed),
     )
     .child(hairline(t.card_border))
-    .children(gif_picker::strip(s, t, dark))
+    .children(gif_picker::strip(s, t))
     .child(composer)
 }
 
-fn room_header(s: &AppState, title: String, t: Theme, dark: bool) -> El {
+fn room_header(s: &AppState, title: String, t: Colors) -> El {
     let room = s.snap.active_room_info();
     let mut header = row()
         .key("room-header")
@@ -743,7 +818,7 @@ fn room_header(s: &AppState, title: String, t: Theme, dark: bool) -> El {
     header = header.child(spacer());
     if room.is_some() {
         header = header.child(
-            field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t, dark)
+            field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t)
                 .w(200.0)
                 .h(28.0)
                 .on_edit(|s: &mut AppState| &mut s.invite)
@@ -753,10 +828,10 @@ fn room_header(s: &AppState, title: String, t: Theme, dark: bool) -> El {
     header
 }
 
-fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
+fn thread_pane(s: &AppState, t: Colors) -> El {
     let mut feed = col().w_full().gap(10.0).padding(14.0);
     for m in s.snap.thread_messages() {
-        feed = feed.child(message_row(s, m, true, t, dark));
+        feed = feed.child(message_row(s, m, true, t));
     }
 
     col()
@@ -774,7 +849,7 @@ fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
                 .justify_between()
                 .child(text("Thread").font(type_::TITLE).color(t.text))
                 .child(
-                    pill_btn("close-thread", "Close", false, t, dark)
+                    pill_btn("close-thread", "Close", false, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None))),
                 ),
         )
@@ -796,14 +871,14 @@ fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(
-                    field(&s.thread_draft, "thread-input", "Thread reply", "Reply in thread".into(), t, dark)
+                    field(&s.thread_draft, "thread-input", "Thread reply", "Reply in thread".into(), t)
                         .grow(1.0)
                         .shrink()
                         .on_edit(|s: &mut AppState| &mut s.thread_draft)
                         .on_submit(|s: &mut AppState, _| s.send_thread()),
                 )
                 .child(
-                    pill_btn("send-thread", "Reply", true, t, dark)
+                    pill_btn("send-thread", "Reply", true, t)
                         .h(COMPOSER_H)
                         .px(14.0)
                         .on_press(|s: &mut AppState| s.send_thread()),
@@ -812,33 +887,45 @@ fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
 }
 
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = cx.system_dark();
-    let t = tok::theme(dark);
+    let t = theme::resolve(&s.theme, cx.system_dark());
     if s.snap.auth != AuthState::SignedIn {
-        return signin::view(s, t, dark);
+        return signin::view(s, t);
     }
 
     let mut main = row().w_full().grow(1.0).min_h(0.0);
     if s.snap.features.spaces {
-        main = main.child(space_rail(s, t, dark));
+        main = main.child(space_rail(s, t));
     }
-    main = main.child(room_sidebar(s, t, dark)).child(timeline_pane(s, t, dark));
+    main = main.child(room_sidebar(s, t)).child(timeline_pane(s, t));
     if s.snap.features.threads && s.snap.active_thread.is_some() {
-        main = main.child(thread_pane(s, t, dark));
+        main = main.child(thread_pane(s, t));
     }
 
     col()
         .w_full()
         .h_full()
         .fill(t.bg)
-        .child(top_bar(s, t, dark))
+        // Cmd-K from inside a field or any focused control; `AppSpec::on_key` covers no focus.
+        .on_key_preview(palette::on_key)
+        .child(top_bar(s, t))
         .child(hairline(t.card_border))
         .child(main)
+        .children(palette::overlay(s, t))
+}
+
+fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    palette::on_key(s, ev, tx)
 }
 
 fn spec() -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
+            ("palette", |s| {
+                s.palette.open = true;
+                s.palette.query.replace_text("a");
+                s.palette.selected = 1;
+            }),
+            ("paper", |s| s.theme = theme::preset("Paper Light").unwrap_or_default()),
             ("sas", |s| s.dispatch(Action::StartEmojiVerify)),
             ("debug", |s| {
                 s.dispatch(Action::ToggleFeature(Feature::DebugInspector));
@@ -870,6 +957,7 @@ fn spec() -> AppSpec<AppState> {
                 };
             }),
         ],
+        on_key: Some(on_key),
         ..AppSpec::new("RIXMAX", (1100.0, 720.0), AppState::default, view)
     }
 }
@@ -890,7 +978,11 @@ fn main() {
         let ui = handle.clone();
         let backend = MatrixBackend::new(move || ui.update(|s: &mut AppState, _| s.refresh()))
             .expect("start the Matrix backend thread");
-        AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) }
+        let state = AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) };
+        match prefs::default_path() {
+            Some(path) => state.with_prefs(path),
+            None => state,
+        }
     })
     .run();
 }
@@ -898,7 +990,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rune::{Env, Runtime};
+    use rune::{Env, Key, Mods, Runtime};
 
     fn rt() -> Runtime<AppState> {
         let mut rt = Runtime::new(AppState::default(), view, (1100.0, 720.0), Env::new(true, 2.0));
@@ -1012,6 +1104,108 @@ mod tests {
         rt.click("dismiss-error");
         rt.frame(1.0 / 60.0);
         assert!(rt.find("error-bar").is_none());
+    }
+
+    /// A runtime with the app's own key hook, as the real window has.
+    fn app_rt() -> Runtime<AppState> {
+        let mut rt = App::new(spec()).headless_runtime((1100.0, 720.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn press(rt: &mut Runtime<AppState>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn type_text(rt: &mut Runtime<AppState>, t: &str) {
+        press(rt, Key::Text(t.into()), Mods::NONE);
+    }
+
+    #[test]
+    fn cmd_k_opens_palette_and_keys_run_it() {
+        let mut rt = app_rt();
+        assert!(rt.find("palette").is_none());
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        assert!(rt.find("palette").is_some());
+
+        type_text(&mut rt, "#des");
+        assert_eq!(rt.state.palette.query.text, "#des");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-design"));
+        assert!(!rt.state.palette.open);
+        assert!(rt.find("palette").is_none());
+
+        // From inside the composer too, and Escape closes it.
+        rt.click("draft-input");
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        assert!(rt.find("palette").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("palette").is_none());
+    }
+
+    #[test]
+    fn palette_arrows_actions_and_clicks() {
+        let mut rt = app_rt();
+        rt.click("space-s-arbe");
+        rt.click("palette-open");
+        rt.frame(1.0 / 60.0);
+        type_text(&mut rt, "@");
+        rt.click("pal-0");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-maya"));
+        assert!(rt.find("palette").is_none());
+
+        rt.click("palette-open");
+        rt.frame(1.0 / 60.0);
+        type_text(&mut rt, "!toggle");
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Up, Mods::NONE);
+        assert_eq!(rt.state.palette.selected, 1);
+        let chosen = rt.state.palette_results()[1].label.clone();
+        press(&mut rt, Key::Enter, Mods::NONE);
+        // Equal prefix matches rank the shorter label first: Debug, then Spaces.
+        assert_eq!(chosen, "Toggle Spaces");
+        assert!(!rt.state.snap.features.spaces);
+
+        rt.click("palette-open");
+        rt.frame(1.0 / 60.0);
+        type_text(&mut rt, "!paper");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.theme.name, "Paper Light");
+    }
+
+    #[test]
+    fn pasting_a_theme_into_the_palette_uses_it() {
+        let mut rt = app_rt();
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        rt.paste("background = \"#101418\"\nforeground = \"#e0e6f0\"\naccent = \"#ff9e64\"");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("pal-0").is_some(), "{:?}", rt.state.palette.query.text);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.theme.name, "Omarchy");
+        assert_eq!(rt.state.theme.dark.as_ref().unwrap().accent, "#ff9e64");
+    }
+
+    #[test]
+    fn prefs_save_only_with_a_path_and_come_back() {
+        let mut fake = AppState::default();
+        fake.toggle(Feature::DebugInspector);
+        assert!(fake.prefs_path.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rixmax/prefs.json");
+        let mut live = AppState::default().with_prefs(path.clone());
+        assert!(!path.exists());
+        live.toggle(Feature::Spaces);
+        live.set_theme(theme::preset("Dusk").unwrap());
+        assert!(path.exists());
+
+        let again = AppState::default().with_prefs(path);
+        assert_eq!(again.theme.name, "Dusk");
+        assert!(!again.snap.features.spaces);
+        assert!(again.error.is_none());
     }
 
     #[test]

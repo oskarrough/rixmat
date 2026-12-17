@@ -1,0 +1,488 @@
+//! Cmd-K / Ctrl-K: one box that jumps to a room, a space or a person, or runs an action.
+//! `#` narrows to rooms and spaces, `@` to people, `!` to actions; bare text searches all of
+//! them, grouped. Pasting a theme (JSON or an Omarchy `colors.toml`) offers to use it.
+
+use crate::theme::{self, Colors, ThemeDoc};
+use crate::{AppState, field};
+use rixmax_sdk::{Action, Feature, Snapshot};
+use rune::tok::{radius, type_};
+use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
+
+const PER_GROUP: usize = 5;
+const SCOPED: usize = 30;
+
+#[derive(Default)]
+pub struct Palette {
+    pub open: bool,
+    pub query: TextEdit,
+    pub selected: usize,
+}
+
+/// Display order of result groups.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Rooms,
+    Spaces,
+    People,
+    Actions,
+}
+
+impl Group {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Rooms => "Rooms",
+            Self::Spaces => "Spaces",
+            Self::People => "People",
+            Self::Actions => "Actions",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Cmd {
+    Room(String),
+    Space(String),
+    Toggle(Feature),
+    Theme(String),
+    UseTheme(ThemeDoc),
+    CopyTheme,
+    SignOut,
+    NewRoom,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub group: Group,
+    pub label: String,
+    pub hint: String,
+    pub cmd: Cmd,
+}
+
+fn item(group: Group, label: impl Into<String>, hint: impl Into<String>, cmd: Cmd) -> Item {
+    Item { group, label: label.into(), hint: hint.into(), cmd }
+}
+
+/// What a query's first character narrows it to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    All,
+    Rooms,
+    People,
+    Actions,
+}
+
+impl Scope {
+    fn admits(self, g: Group) -> bool {
+        match self {
+            Self::All => true,
+            Self::Rooms => matches!(g, Group::Rooms | Group::Spaces),
+            Self::People => g == Group::People,
+            Self::Actions => g == Group::Actions,
+        }
+    }
+}
+
+/// The scope and the text left to match.
+pub fn split_scope(query: &str) -> (Scope, &str) {
+    let q = query.trim_start();
+    let scope = match q.chars().next() {
+        Some('#') => Scope::Rooms,
+        Some('@') => Scope::People,
+        Some('!') => Scope::Actions,
+        _ => return (Scope::All, q.trim()),
+    };
+    (scope, q[1..].trim())
+}
+
+/// How well `needle` matches `label`, higher is better; `None` when it doesn't. Case is ignored,
+/// and so is a leading `#` or `@` on the label. Whole match beats prefix beats a word start beats
+/// anywhere inside beats the letters in order.
+pub fn score(needle: &str, label: &str) -> Option<i32> {
+    let needle = needle.to_lowercase();
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let hay = label.trim_start_matches(['#', '@']).to_lowercase();
+    let shorter = -(hay.chars().count() as i32);
+    if hay == needle {
+        return Some(1000);
+    }
+    if hay.starts_with(&needle) {
+        return Some(800 + shorter);
+    }
+    if let Some(at) = hay.find(&needle) {
+        let word_start = hay[..at].ends_with([' ', ':', '-', '_', '.', '#', '@']);
+        return Some(if word_start { 600 } else { 400 } + shorter);
+    }
+    // Letters in order: fewer gaps rank higher.
+    let mut gaps = 0;
+    let mut chars = hay.chars();
+    for want in needle.chars() {
+        loop {
+            match chars.next() {
+                Some(c) if c == want => break,
+                Some(_) => gaps += 1,
+                None => return None,
+            }
+        }
+    }
+    Some(200 - gaps.min(150) + shorter / 4)
+}
+
+/// Every candidate, before matching.
+pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
+    let mut out = Vec::new();
+    let space_name = |id: &str| snap.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone());
+    for room in &snap.rooms {
+        let (group, hint) = if room.is_dm {
+            (Group::People, "Direct message".to_owned())
+        } else {
+            let spaces: Vec<String> = room.space_ids.iter().filter_map(|id| space_name(id)).collect();
+            (Group::Rooms, spaces.join(", "))
+        };
+        let hint = if room.unread > 0 { format!("{hint}  ·  {} new", room.unread) } else { hint };
+        out.push(item(group, room.name.clone(), hint.trim_start_matches("  ·  ").to_owned(), Cmd::Room(room.id.clone())));
+    }
+    for space in &snap.spaces {
+        out.push(item(Group::Spaces, space.name.clone(), "Space", Cmd::Space(space.id.clone())));
+    }
+    let f = &snap.features;
+    for (label, feature, on) in [
+        ("Toggle Spaces", Feature::Spaces, f.spaces),
+        ("Toggle Invites", Feature::Invites, f.invites),
+        ("Toggle Threads", Feature::Threads, f.threads),
+        ("Toggle Verify banner", Feature::VerifyBanner, f.verify_banner),
+        ("Toggle Debug", Feature::DebugInspector, f.debug_inspector),
+    ] {
+        out.push(item(Group::Actions, label, if on { "On" } else { "Off" }, Cmd::Toggle(feature)));
+    }
+    out.push(item(Group::Actions, "New room or space", "", Cmd::NewRoom));
+    let mut themes = theme::presets();
+    if !themes.iter().any(|t| t.name == active_theme.name) {
+        themes.push(active_theme.clone());
+    }
+    for t in themes {
+        let hint = if t.name == active_theme.name { "Active" } else { "" };
+        out.push(item(Group::Actions, format!("Theme: {}", t.name), hint, Cmd::Theme(t.name.clone())));
+    }
+    out.push(item(Group::Actions, "Copy theme JSON", "Paste a theme here to import", Cmd::CopyTheme));
+    out.push(item(Group::Actions, "Sign out", snap.user_id.clone(), Cmd::SignOut));
+    out
+}
+
+/// The rows to show for `query`, in order. A pasted theme comes first; bare text is grouped,
+/// a scoped query is one list best-first.
+pub fn results(snap: &Snapshot, active_theme: &ThemeDoc, query: &str) -> Vec<Item> {
+    if let Some(doc) = pasted_theme(query) {
+        let label = format!("Use theme “{}”", doc.name);
+        return vec![item(Group::Actions, label, "Pasted", Cmd::UseTheme(doc))];
+    }
+    let (scope, needle) = split_scope(query);
+    let mut scored: Vec<(i32, Item)> = candidates(snap, active_theme)
+        .into_iter()
+        .filter(|i| scope.admits(i.group))
+        .filter_map(|i| Some((score(needle, &i.label)?, i)))
+        .collect();
+    if scope == Scope::All {
+        scored.sort_by_key(|(s, i)| (i.group, -s));
+        let mut out: Vec<Item> = Vec::new();
+        for (_, i) in scored {
+            if out.iter().filter(|o| o.group == i.group).count() < PER_GROUP {
+                out.push(i);
+            }
+        }
+        out
+    } else {
+        scored.sort_by_key(|(s, _)| -s);
+        scored.into_iter().map(|(_, i)| i).take(SCOPED).collect()
+    }
+}
+
+/// A theme someone pasted into the box, if the text is one.
+fn pasted_theme(query: &str) -> Option<ThemeDoc> {
+    let q = query.trim();
+    let looks_like = q.starts_with('{') || (q.contains('=') && q.contains("background"));
+    looks_like.then(|| theme::import(q).ok()).flatten()
+}
+
+impl AppState {
+    pub fn palette_results(&self) -> Vec<Item> {
+        results(&self.snap, &self.theme, &self.palette.query.text)
+    }
+
+    pub fn open_palette(&mut self, tx: &mut Tx) {
+        self.palette.open = true;
+        self.palette.query.replace_text("");
+        self.palette.selected = 0;
+        tx.focus("palette-input", false);
+    }
+
+    pub fn close_palette(&mut self) {
+        self.palette.open = false;
+        self.palette.query.replace_text("");
+        self.palette.selected = 0;
+    }
+
+    fn move_selection(&mut self, by: isize, tx: &mut Tx) {
+        let n = self.palette_results().len();
+        if n == 0 {
+            return;
+        }
+        let next = (self.palette.selected as isize + by).rem_euclid(n as isize) as usize;
+        self.palette.selected = next;
+        tx.scroll_into_view(format!("pal-{next}"));
+    }
+
+    /// Runs the row at `index` and closes the palette.
+    pub fn run_palette(&mut self, index: usize, tx: &mut Tx) {
+        let Some(chosen) = self.palette_results().into_iter().nth(index) else {
+            return;
+        };
+        self.close_palette();
+        match chosen.cmd {
+            Cmd::Room(id) => {
+                let visible = self.snap.visible_rooms().iter().any(|r| r.id == id);
+                if !visible {
+                    self.dispatch(Action::SelectSpace(None));
+                }
+                self.dispatch(Action::SelectRoom(id));
+            }
+            Cmd::Space(id) => {
+                if !self.snap.features.spaces {
+                    self.toggle(Feature::Spaces);
+                }
+                self.dispatch(Action::SelectSpace(Some(id)));
+            }
+            Cmd::Toggle(feature) => self.toggle(feature),
+            Cmd::Theme(name) => {
+                if let Some(t) = theme::preset(&name) {
+                    self.set_theme(t);
+                }
+            }
+            Cmd::UseTheme(doc) => self.set_theme(doc),
+            Cmd::CopyTheme => tx.copy(self.theme.to_json()),
+            Cmd::SignOut => self.dispatch(Action::SignOut),
+            Cmd::NewRoom => {
+                self.creating = true;
+                tx.focus("new-name-input", true);
+            }
+        }
+    }
+}
+
+/// The global shortcut: Cmd-K on macOS, Ctrl-K elsewhere, toggles the palette.
+pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if !ev.is_command('k') || ev.mods.shift || s.snap.auth != rixmax_sdk::AuthState::SignedIn {
+        return false;
+    }
+    if s.palette.open {
+        s.close_palette();
+    } else {
+        s.open_palette(tx);
+    }
+    true
+}
+
+fn input_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    match ev.key {
+        Key::Down => s.move_selection(1, tx),
+        Key::Up => s.move_selection(-1, tx),
+        Key::Enter => {
+            let i = s.palette.selected;
+            s.run_palette(i, tx);
+        }
+        Key::Escape => s.close_palette(),
+        _ => return false,
+    }
+    true
+}
+
+pub fn shortcut_label() -> &'static str {
+    if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" }
+}
+
+/// The palette over everything, or nothing while it's closed.
+pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
+    if !s.palette.open {
+        return None;
+    }
+    let results = s.palette_results();
+    let selected = s.palette.selected.min(results.len().saturating_sub(1));
+
+    let mut list = col().w_full().padding(6.0).gap(2.0);
+    let mut last_group = None;
+    let grouped = split_scope(&s.palette.query.text).0 == Scope::All;
+    for (i, it) in results.iter().enumerate() {
+        if grouped && last_group != Some(it.group) {
+            last_group = Some(it.group);
+            list = list.child(
+                text(it.group.title())
+                    .font(type_::SECTION)
+                    .color(c.text_secondary)
+                    .px(10.0)
+                    .pt(if i == 0 { 4.0 } else { 10.0 })
+                    .pb(2.0),
+            );
+        }
+        let on = i == selected;
+        list = list.child(
+            row()
+                .key(format!("pal-{i}"))
+                .role("option")
+                .label(it.label.clone())
+                .a11y_selected(on)
+                .cursor(Cursor::Pointer)
+                .w_full()
+                .px(10.0)
+                .py(7.0)
+                .gap(10.0)
+                .center_y()
+                .radius(radius::SM)
+                .fill(if on { c.accent.alpha(0.2) } else { Color::TRANSPARENT })
+                .hover_fill(c.hover)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.run_palette(i, tx))
+                .child(text(it.label.clone()).font(type_::BODY).color(c.text).shrink().truncate())
+                .child(spacer())
+                .child(text(it.hint.clone()).font(type_::LABEL).color(c.text_secondary).shrink().truncate()),
+        );
+    }
+    if results.is_empty() {
+        list = list.child(
+            text("No matches").font(type_::BODY).color(c.text_secondary).px(10.0).py(8.0),
+        );
+    }
+
+    let input = field(
+        &s.palette.query,
+        "palette-input",
+        "Command palette",
+        "Jump to a room, person or action…".into(),
+        c,
+    )
+    .w_full()
+    .border(0.0, Color::TRANSPARENT)
+    .fill(Color::TRANSPARENT)
+    .h(44.0)
+    .px(14.0)
+    .autofocus()
+    .on_edit(|s: &mut AppState| &mut s.palette.query)
+    .on_input_change(|s: &mut AppState, _: &mut Tx| s.palette.selected = 0)
+    .on_input_key(input_key);
+
+    let footer = row()
+        .w_full()
+        .px(14.0)
+        .py(8.0)
+        .gap(14.0)
+        .children(
+            ["# rooms", "@ people", "! actions", "↑↓ move", "↵ run", "esc close"]
+                .map(|hint| text(hint).font(type_::LABEL).color(c.text_secondary)),
+        );
+
+    let card = col()
+        .key("palette")
+        .role("dialog")
+        .label("Command palette")
+        .modal(true, |s: &mut AppState| s.close_palette())
+        .w(560.0)
+        .radius(radius::MD)
+        .fill(c.card)
+        .border(1.0, c.card_border)
+        .clip_corners([radius::MD; 4])
+        .child(input)
+        .child(hairline(c.card_border))
+        .child(
+            col()
+                .key("palette-results")
+                .w_full()
+                .max_h(380.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .child(list),
+        )
+        .child(hairline(c.card_border))
+        .child(footer);
+
+    Some(
+        col()
+            .key("palette-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .fill(Color::BLACK.alpha(if c.dark { 0.45 } else { 0.2 }))
+            .items_center()
+            .pt(72.0)
+            .child(card),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rixmax_sdk::{Backend, FakeBackend};
+
+    fn snap() -> Snapshot {
+        FakeBackend::new().snapshot()
+    }
+
+    fn labels(items: &[Item]) -> Vec<&str> {
+        items.iter().map(|i| i.label.as_str()).collect()
+    }
+
+    #[test]
+    fn scopes_by_prefix() {
+        assert_eq!(split_scope("#gen"), (Scope::Rooms, "gen"));
+        assert_eq!(split_scope(" @ maya"), (Scope::People, "maya"));
+        assert_eq!(split_scope("!theme"), (Scope::Actions, "theme"));
+        assert_eq!(split_scope("plain "), (Scope::All, "plain"));
+        assert_eq!(split_scope(""), (Scope::All, ""));
+    }
+
+    #[test]
+    fn ranking_prefers_exact_then_prefix_then_word_then_fuzzy() {
+        let exact = score("general", "#general").unwrap();
+        let prefix = score("gen", "#general").unwrap();
+        let word = score("verify", "Toggle Verify banner").unwrap();
+        let inside = score("era", "#general").unwrap();
+        let fuzzy = score("gnrl", "#general").unwrap();
+        assert!(exact > prefix && prefix > word && word > inside && inside > fuzzy);
+        assert_eq!(score("xyz", "#general"), None);
+        assert_eq!(score("GEN", "#general"), Some(prefix));
+        assert_eq!(score("", "anything"), Some(0));
+    }
+
+    #[test]
+    fn prefixes_filter_groups() {
+        let (s, t) = (snap(), ThemeDoc::default());
+        let rooms = results(&s, &t, "#");
+        assert!(rooms.iter().all(|i| matches!(i.group, Group::Rooms | Group::Spaces)));
+        assert!(labels(&rooms).contains(&"Home"));
+        assert_eq!(labels(&results(&s, &t, "@")), ["Maya"]);
+        let actions = results(&s, &t, "!dusk");
+        assert_eq!(actions[0].cmd, Cmd::Theme("Dusk".into()));
+        assert!(actions.iter().all(|i| i.group == Group::Actions));
+        assert_eq!(results(&s, &t, "#des")[0].cmd, Cmd::Room("r-design".into()));
+    }
+
+    #[test]
+    fn bare_text_is_grouped_and_capped() {
+        let (s, t) = (snap(), ThemeDoc::default());
+        let all = results(&s, &t, "");
+        let groups: Vec<Group> = all.iter().map(|i| i.group).collect();
+        let mut sorted = groups.clone();
+        sorted.sort();
+        assert_eq!(groups, sorted);
+        assert!(groups.contains(&Group::People) && groups.contains(&Group::Spaces));
+        assert_eq!(all.iter().filter(|i| i.group == Group::Actions).count(), PER_GROUP);
+
+        let a = results(&s, &t, "a");
+        assert!(a.iter().any(|i| i.label == "Maya") && a.iter().any(|i| i.label == "Arbe"));
+    }
+
+    #[test]
+    fn pasted_theme_is_offered() {
+        let (s, t) = (snap(), ThemeDoc::default());
+        let json = r##"{"version":1,"name":"Mine","light":{"bg":"#fff","fg":"#111","accent":"#06c"}}"##;
+        let r = results(&s, &t, json);
+        assert_eq!(r.len(), 1);
+        assert!(matches!(&r[0].cmd, Cmd::UseTheme(d) if d.name == "Mine"));
+        assert!(results(&s, &t, "{broken").is_empty());
+    }
+}

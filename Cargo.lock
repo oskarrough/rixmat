@@ -2771,6 +2771,9 @@ version = "0.1.0"
 dependencies = [
  "rixmax-sdk",
  "rune",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

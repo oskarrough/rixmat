@@ -66,6 +66,16 @@ Your saved sign-in and messages live in `~/.local/share/rixmax`. Delete that fol
 - Click `+👍` under a message to react, or a reaction to add or take back yours.
 - Type `/gif cats` and press Enter to pick a GIF. Set `GIPHY_API_KEY` to search Giphy directly.
 - With Debug on, click a message to see the raw event.
+- Press Ctrl-K (⌘K on a Mac), or click "Search" at the top, to jump to a room, space or person, or run an action. Start with `#` for rooms and spaces, `@` for people, `!` for actions. Arrow keys pick, Enter runs, Escape closes.
+- Type `!theme` in it to switch themes. To import one, paste a theme into the box: RIXMAX's own JSON, a Zed theme file, or an Omarchy `colors.toml`. "Copy theme JSON" copies the current one to share.
+
+A theme is three colours per appearance; RIXMAX works out the rest and keeps text readable:
+
+```json
+{"version":1,"name":"Dusk","dark":{"bg":"#1e1e2e","fg":"#cdd6f4","accent":"#89b4fa"}}
+```
+
+Add a `"light"` variant beside `"dark"` to follow the system appearance. Your theme and which panels are on are saved in `~/.local/share/rixmax/prefs.json`; `--fake` never saves.
 
 ## Checking it against the test server
 
@@ -83,4 +93,4 @@ cargo run -- --snap snaps/default.png
 cargo run -- --snap snaps/signin.png --scene signin
 ```
 
-Other scenes: `debug`, `sas`, `minimal`, `signin-password`, `signing-in`. These always use pretend data.
+Other scenes: `palette`, `paper`, `debug`, `sas`, `minimal`, `signin-password`, `signing-in`. These always use pretend data.
