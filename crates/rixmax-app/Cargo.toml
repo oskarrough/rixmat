@@ -1,0 +1,12 @@
+[package]
+name = "rixmax-app"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rixmax"
+path = "src/main.rs"
+
+[dependencies]
+rune.workspace = true
+rixmax-sdk.workspace = true

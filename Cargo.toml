@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/rixmax-sdk",
+    "crates/rixmax-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
+rixmax-sdk = { path = "crates/rixmax-sdk" }

@@ -1,0 +1,6 @@
+[package]
+name = "rixmax-sdk"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
