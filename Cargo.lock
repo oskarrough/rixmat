@@ -3230,6 +3230,7 @@ dependencies = [
 name = "rixmax-app"
 version = "0.1.0"
 dependencies = [
+ "rixmax-obs",
  "rixmax-sdk",
  "rune",
  "rune-kit",
@@ -3237,6 +3238,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "rixmax-obs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "procwatch",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -3250,6 +3263,7 @@ dependencies = [
  "matrix-sdk-ui",
  "mime",
  "rand 0.10.5",
+ "rixmax-obs",
  "serde",
  "serde_json",
  "tempfile",

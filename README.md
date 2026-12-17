@@ -99,7 +99,15 @@ cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1
 scripts/dev-server.sh reset
 ```
 
+## Local logs
+
+In the live app, turn on Debug to see memory use, threads and frame times above the conversation. Logs and crash reports stay on your computer.
+
+Run `./scripts/logs.sh errors` to see failures or `./scripts/logs.sh slow 50` to find work that took over 50 milliseconds. Use `crashes` for crash reports, `summary` for minute-by-minute timings or `tail` to watch new entries. These commands need `jq`.
+
 ## Screenshots without a window
+
+Run `./scripts/snap.sh` to save all nine screenshots in `snaps/`, or pick one:
 
 ```sh
 cargo run -- --snap snaps/default.png

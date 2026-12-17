@@ -101,6 +101,9 @@ impl Actor {
         (self.on_change)();
     }
     fn auth(&self, auth: AuthState) {
+        if matches!(auth, AuthState::Failed(_)) {
+            tracing::error!(cat = "matrix", op = "session", msg = "session failed");
+        }
         self.publish(Snapshot { auth, ..Default::default() })
     }
 
@@ -122,7 +125,7 @@ impl Actor {
             Err(e) => return self.auth(AuthState::Failed(format!("{e:#}"))),
         };
         let mut next = restore(&dir, &secrets).await;
-        loop {
+        'session: loop {
             let result = match next {
                 Ok(Some(client)) => self.signed_in(&dir, &secrets, client).await,
                 Ok(None) => Ok(()),
@@ -132,19 +135,23 @@ impl Actor {
                 Ok(()) => AuthState::SignedOut,
                 Err(e) => AuthState::Failed(format!("{e:#}")),
             });
-            next = loop {
+            let (homeserver, password) = loop {
                 match self.rx.recv().await {
                     None => return,
-                    Some(Action::SignIn { homeserver }) => {
-                        break self.login(&dir, &secrets, &homeserver, None).await;
-                    }
+                    Some(Action::SignIn { homeserver }) => break (homeserver, None),
                     Some(Action::SignInPassword { homeserver, username, password }) => {
-                        break self.login(&dir, &secrets, &homeserver, Some((username, password))).await;
+                        break (homeserver, Some((username, password)));
                     }
-                    Some(Action::SignOut) => break session::clear(&dir, &*secrets).map(|_| None),
+                    Some(Action::SignOut) => {
+                        next = session::clear(&dir, &*secrets).map(|_| None);
+                        continue 'session;
+                    }
                     _ => (),
                 }
             };
+            let start = std::time::Instant::now();
+            next = self.login(&dir, &secrets, &homeserver, password).await;
+            rixmax_obs::record("sign_in", start.elapsed(), next.is_err());
         }
     }
 

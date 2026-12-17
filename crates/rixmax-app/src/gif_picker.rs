@@ -46,7 +46,12 @@ impl AppState {
         self.gifs = GifPicker::Searching { id, query: query.to_owned() };
         let q = query.to_owned();
         gif::in_background(
-            async move { GifClient::from_env().search(&q, PICKS, 0).await.map(|r| (q, r)) },
+            async move {
+                let start = std::time::Instant::now();
+                let result = GifClient::from_env().search(&q, PICKS, 0).await;
+                rixmax_obs::record("gif_search", start.elapsed(), result.is_err());
+                result.map(|r| (q, r))
+            },
             move |result| handle.update(move |s: &mut AppState, _| s.gifs_found(id, result)),
         );
     }

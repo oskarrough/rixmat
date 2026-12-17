@@ -8,6 +8,7 @@ name = "rixmax"
 path = "src/main.rs"
 
 [dependencies]
+rixmax-obs.workspace = true
 rune.workspace = true
 rixmax-sdk.workspace = true
 rune-kit.workspace = true

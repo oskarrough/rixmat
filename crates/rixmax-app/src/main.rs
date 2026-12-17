@@ -811,6 +811,19 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
         .child(room_header(s, title, t))
         .child(hairline(t.card_border));
 
+    if s.snap.features.debug_inspector
+        && let Some(perf) = rixmax_obs::snapshot()
+    {
+        let rss = perf.rss_mb.map_or_else(|| "–".into(), |n| format!("{n:.0}"));
+        let threads = perf.threads.map_or_else(|| "–".into(), |n| n.to_string());
+        let label = format!(
+            "RSS {rss} MB · {threads} threads · frame p50/p95 {:.1}/{:.1} ms · logs/events.jsonl",
+            perf.frames.p50_ms, perf.frames.p95_ms
+        );
+        pane = pane.child(
+            text(label).key("perf-strip").font(type_::LABEL).color(t.text_secondary).truncate().px(12.0),
+        );
+    }
     for bar in [error_bar(s, t), verify_banner(s, t)].into_iter().flatten() {
         pane = pane.child(bar).child(hairline(t.card_border));
     }
@@ -1025,6 +1038,22 @@ fn main() {
     if use_fake() {
         return app.run();
     }
+    if let Some(path) = prefs::default_path()
+        && let Some(dir) = path.parent()
+    {
+        let version = env!("CARGO_PKG_VERSION");
+        if let Err(e) = rixmax_obs::init(dir, version) {
+            eprintln!("Cannot start local logs: {e}");
+        }
+        if let Err(e) = rixmax_obs::install_panic_hook(dir, version) {
+            eprintln!("Cannot save crash reports: {e}");
+        }
+    }
+    let app = app.on_frame_encoded(|frame| {
+        if let Some(start) = frame.started() {
+            rixmax_obs::record("frame", frame.at().saturating_duration_since(start), false);
+        }
+    });
     let handle = app.handle();
     notify::on_click(handle.clone());
     app.init(move || {

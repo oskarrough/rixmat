@@ -177,6 +177,7 @@ impl Views {
     pub(super) async fn apply(&mut self, update: Update, state: &mut Snapshot) {
         match update {
             Update::Changed => {
+                let start = std::time::Instant::now();
                 if let Some((rooms, invites)) = self.rooms.as_mut().and_then(Feed::fresh) {
                     state.rooms = rooms;
                     state.invites = if state.features.invites { invites } else { Vec::new() };
@@ -194,6 +195,7 @@ impl Views {
                 self.fill_space_ids(state);
                 self.merge(state);
                 self.report_failed_sends(state);
+                rixmax_obs::record("sync", start.elapsed(), false);
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
             Update::Failed(message) => state.last_error = Some(message),
@@ -349,10 +351,12 @@ impl Views {
     }
 
     async fn select_room(&mut self, room_id: String, state: &mut Snapshot) {
+        let start = std::time::Instant::now();
         state.active_room = Some(room_id.clone());
         state.active_thread = None;
         self.open_thread(state).await;
         self.open_timeline(&room_id, state).await;
+        rixmax_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
     }
 
     async fn open_timeline(&mut self, room_id: &str, state: &mut Snapshot) {
@@ -407,7 +411,7 @@ impl Views {
         let fut = op(self.client.clone(), tx.clone());
         tokio::spawn(async move {
             if let Err(e) = fut.await {
-                tracing::warn!("Matrix action failed: {e:#}");
+                tracing::error!(cat = "matrix", op = "action", msg = "action failed");
                 let _ = tx.send(Update::Failed(format!("{e:#}")));
             }
         });
@@ -437,6 +441,7 @@ impl Views {
             if let Some(why) = &m.failed
                 && self.reported.insert(m.id.clone())
             {
+                tracing::error!(cat = "matrix", op = "send", msg = "message not sent");
                 state.last_error = Some(format!("Message not sent: {why}"));
             }
         }
@@ -448,7 +453,7 @@ impl Views {
         let task = Task(vec![tokio::spawn(async move {
             let list = match service.all_rooms().await {
                 Ok(list) => list,
-                Err(e) => return tracing::warn!("Cannot list rooms: {e}"),
+                Err(_) => return tracing::error!(cat = "matrix", op = "sync", msg = "cannot list rooms"),
             };
             let (stream, controller) = list.entries_with_dynamic_adapters(ROOM_PAGE);
             let joined: BoxedFilterFn = Box::new(new_filter_joined());
@@ -584,8 +589,8 @@ impl Views {
             }
         });
         let backfill = tokio::spawn(async move {
-            if let Err(e) = timeline.paginate_backwards(BACKFILL).await {
-                tracing::warn!("Cannot load history: {e}");
+            if timeline.paginate_backwards(BACKFILL).await.is_err() {
+                tracing::error!(cat = "matrix", op = "history", msg = "cannot load history");
             }
         });
         Feed { latest, _task: Task(vec![watch, backfill]) }
