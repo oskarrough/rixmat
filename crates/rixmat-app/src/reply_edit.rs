@@ -5,6 +5,7 @@
 //! or a popout window's (its window key). A pending reply belongs to one surface, and an edit
 //! or delete prompt shows only in the copy of the message where it started.
 
+use crate::shortcodes::Body;
 use crate::state::AppState;
 use crate::theme::Colors;
 use crate::view::composer::composer_input;
@@ -124,10 +125,13 @@ impl AppState {
     }
 
     /// Sends `body` from a surface's composer, as a reply when one is waiting there.
-    pub fn send_from(&mut self, surface: &str, room_id: String, body: String, thread_root: Option<String>) {
-        let action = match self.take_reply(surface) {
-            Some(in_reply_to) => Action::Reply { room_id, body, thread_root, in_reply_to },
-            None => Action::SendMessage { room_id, body, thread_root },
+    pub fn send_from(&mut self, surface: &str, room_id: String, body: Body, thread_root: Option<String>) {
+        let action = match (body, self.take_reply(surface)) {
+            (Body::Emote(body), in_reply_to) => Action::SendEmote { room_id, body, thread_root, in_reply_to },
+            (Body::Text(body), Some(in_reply_to)) => {
+                Action::Reply { room_id, body, thread_root, in_reply_to }
+            }
+            (Body::Text(body), None) => Action::SendMessage { room_id, body, thread_root },
         };
         self.dispatch(action);
     }

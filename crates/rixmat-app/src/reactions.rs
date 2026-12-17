@@ -1,7 +1,7 @@
 //! Message actions live in the header on hover or keyboard focus. Only existing
 //! reactions and conversations take up any space below the body.
 
-mod emoji;
+pub(crate) mod emoji;
 mod picker;
 
 pub use picker::{Picker, popover};

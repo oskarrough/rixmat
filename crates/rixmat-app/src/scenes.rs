@@ -62,6 +62,8 @@ pub(crate) const SCENES: &[Scene] = &[
     ("feed-paper", |s| feed_scene(s, true)),
     ("typing", |s| typing_scene(s, false)),
     ("typing-paper", |s| typing_scene(s, true)),
+    ("shortcodes", |s| shortcode_scene(s, false)),
+    ("shortcodes-paper", |s| shortcode_scene(s, true)),
     ("invite", |s| {
         s.dispatch(Action::OpenThread(None));
         s.inviting = true;
@@ -206,7 +208,8 @@ fn respond_scene(s: &mut AppState, editing: bool) {
     let wrong = send(s, "wrong room, sorry");
     s.dispatch(Action::Redact { room_id: room_id.clone(), event_id: wrong });
     s.begin_reply(&surface, "m1");
-    s.send_from(&surface, room_id.clone(), "Even with five hundred, it stays snappy.".into(), None);
+    let body = crate::shortcodes::Body::Text("Even with five hundred, it stays snappy.".into());
+    s.send_from(&surface, room_id.clone(), body, None);
     let typo = send(s, "Pop out works for thraeds too");
     s.dispatch(Action::Edit {
         room_id: room_id.clone(),
@@ -252,6 +255,20 @@ fn mention_scene(s: &mut AppState, paper: bool) {
     }
     s.draft.insert_pill("@maya:matrix.org", "@Maya");
     s.draft.insert(" and @a");
+    s.mention_draft_changed(Field::Main);
+}
+
+/// A sent `/me` and `/shrug` under the emoji popover for `:pa`, or, on paper, the command list.
+fn shortcode_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.dispatch(Action::OpenThread(None));
+    for line in ["/me is making tea", "/shrug no idea"] {
+        s.draft.replace_text(line);
+        s.send_main();
+    }
+    s.draft.replace_text(if paper { "/" } else { "that went well :pa" });
     s.mention_draft_changed(Field::Main);
 }
 

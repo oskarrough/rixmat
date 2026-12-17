@@ -638,3 +638,45 @@ fn notification_mode_favourite_and_low_priority_round_trip() {
     });
     alice.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn an_emote_arrives_as_an_emote() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let name = format!("emote-{}", std::process::id());
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: true, space_id: None });
+    let snap = alice.until("room", |s| s.active_room_info().is_some_and(|r| r.name == name));
+    let room_id = snap.active_room.unwrap();
+    alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+    bob.act(Action::AcceptInvite(room_id.clone()));
+    bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id) && s.details.members.len() == 2);
+    bob.act(Action::SendMessage { room_id: room_id.clone(), body: "ready".into(), thread_root: None });
+    let snap = alice.until("ready", |s| find(s, "ready").is_some());
+    let ready = find(&snap, "ready").unwrap().id.clone();
+
+    alice.act(Action::SendEmote {
+        room_id: room_id.clone(),
+        body: "waves".into(),
+        thread_root: None,
+        in_reply_to: None,
+    });
+    let snap = bob.until("emote", |s| find(s, "waves").is_some_and(|m| m.kind == MessageKind::Emote));
+    let raw = find(&snap, "waves").unwrap().raw_json.clone().expect("raw JSON with the inspector on");
+    assert!(raw.contains("\"msgtype\": \"m.emote\""), "{raw}");
+
+    alice.act(Action::SendEmote {
+        room_id: room_id.clone(),
+        body: "nods".into(),
+        thread_root: None,
+        in_reply_to: Some(ready.clone()),
+    });
+    bob.until("emote reply", |s| {
+        find(s, "nods").is_some_and(|m| {
+            m.kind == MessageKind::Emote && m.reply_to.as_ref().is_some_and(|r| r.event_id == ready)
+        })
+    });
+    alice.sign_out();
+    bob.sign_out();
+}

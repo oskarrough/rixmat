@@ -21,6 +21,7 @@ mod reply_edit;
 mod room_prefs;
 mod scenes;
 mod settings;
+mod shortcodes;
 mod signin;
 mod state;
 #[cfg(test)]

@@ -76,8 +76,20 @@ pub fn body(s: &AppState, m: &Message, t: Colors) -> El {
         MessageKind::File { mxc_url, filename, size } => {
             crate::attachments::file_row(s, m, mxc_url, filename, *size, t)
         }
+        MessageKind::Emote => emote(m, t),
         _ => markdown(&m.body, &s.snap.user_id, t),
     }
+}
+
+/// `/me waves` as received: "* Name waves", muted and slanted.
+fn emote(m: &Message, t: Colors) -> El {
+    let action = mentions::outgoing(&m.body).body;
+    text(format!("* {} {action}", crate::view::timeline::sender_name(m)))
+        .key(format!("emote-{}", m.id))
+        .selectable(true)
+        .selection_color(t.accent.alpha(0.3))
+        .font(TextStyle { line_height: t.body().line_px() + 2.0, ..t.body().italic() })
+        .color(t.text_secondary)
 }
 
 fn inline_image(

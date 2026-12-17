@@ -1,7 +1,10 @@
 //! `@` in a composer: a popover above it lists the open room's members, best match first,
-//! and puts the chosen one in the field as a pill that goes out as a Matrix mention.
+//! and puts the chosen one in the field as a pill that goes out as a Matrix mention. The same
+//! popover lists emoji for `:code` and commands for a leading `/` (see `shortcodes`).
 
 use crate::avatar::{self, Shape};
+use crate::gif_picker::Composer;
+use crate::shortcodes;
 use crate::state::AppState;
 use crate::theme::{BASE_TEXT_SIZE, Colors};
 use rixmat_sdk::mentions;
@@ -32,6 +35,14 @@ impl Field {
         }
     }
 
+    fn composer(&self) -> Option<Composer> {
+        match self {
+            Self::Main => Some(Composer::Main),
+            Self::Thread => Some(Composer::Thread),
+            Self::Popout(_) => None,
+        }
+    }
+
     fn frame_key(&self) -> &'static str {
         match self {
             Self::Main => "composer-frame",
@@ -53,19 +64,31 @@ pub struct Completer {
     open: Option<Open>,
     /// The field and draft Escape closed the popover on; it stays shut until that draft changes.
     dismissed: Option<(Field, String)>,
+    /// A line above a field's composer, as when a slash command isn't one.
+    pub hint: Option<(Field, String)>,
+}
+
+/// What opened the popover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trigger {
+    Mention,
+    Emoji,
+    Command,
 }
 
 struct Open {
     field: Field,
-    /// The `@` and what follows it up to the caret.
+    trigger: Trigger,
+    /// The `@`, `:` or `/` and what follows it up to the caret.
     range: std::ops::Range<usize>,
     query: String,
     selected: usize,
 }
 
-/// Someone the popover offers, or the whole room.
+/// Someone the popover offers or the whole room, an emoji, or a command.
 struct Candidate {
-    user_id: String,
+    /// The user ID, the emoji, or the command as it goes in the field.
+    id: String,
     name: String,
     avatar_url: Option<String>,
 }
@@ -77,19 +100,38 @@ impl Completer {
     }
 }
 
-/// The `@query` the caret is at the end of, unless it sits in a pill or the text is selected.
-fn token(edit: &TextEdit) -> Option<(std::ops::Range<usize>, &str)> {
+/// The `@query`, `:code` or leading `/command` the caret is at the end of, unless it sits in
+/// a pill or the text is selected. A draft can hold both an `@` and a `:` token.
+fn tokens(edit: &TextEdit) -> Vec<(Trigger, std::ops::Range<usize>, &str)> {
+    let mut found = Vec::new();
     let (a, caret) = edit.range();
     if a != caret {
-        return None;
+        return found;
     }
     let before = &edit.text[..caret];
-    let at = before.rfind('@')?;
-    let query = &before[at + 1..];
-    let starts_word = before[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || c == '(');
-    let in_pill = edit.pills().any(|(r, _)| r.start <= at && at < r.end);
-    (starts_word && !in_pill && !query.is_empty() && query.len() <= 40 && !query.contains(['\n', '@']))
-        .then_some((at..caret, query))
+    if let Some(query) = before.strip_prefix('/')
+        && !query.contains(|c: char| c.is_whitespace() || c == '/')
+    {
+        found.push((Trigger::Command, 0..caret, query));
+    }
+    let starts_word = |at: usize| {
+        let in_pill = edit.pills().any(|(r, _)| r.start <= at && at < r.end);
+        !in_pill && before[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || c == '(')
+    };
+    if let Some(at) = before.rfind('@') {
+        let query = &before[at + 1..];
+        if starts_word(at) && !query.is_empty() && query.len() <= 40 && !query.contains(['\n', '@']) {
+            found.push((Trigger::Mention, at..caret, query));
+        }
+    }
+    if let Some(at) = before.rfind(':') {
+        let query = &before[at + 1..];
+        let code = query.chars().count() >= 2 && query.chars().all(shortcodes::is_code_char);
+        if code && starts_word(at) && !shortcodes::in_code(&edit.text, at) {
+            found.push((Trigger::Emoji, at..caret, query));
+        }
+    }
+    found
 }
 
 /// How well `name` (or `user_id`) answers `query`: lower is better, `None` not at all.
@@ -110,7 +152,7 @@ fn rank(query: &str, name: &str, user_id: &str) -> Option<u8> {
 }
 
 impl AppState {
-    fn field_edit(&mut self, field: &Field) -> Option<&mut TextEdit> {
+    pub(crate) fn field_edit(&mut self, field: &Field) -> Option<&mut TextEdit> {
         match field {
             Field::Main => Some(&mut self.draft),
             Field::Thread => Some(&mut self.thread_draft),
@@ -118,8 +160,29 @@ impl AppState {
         }
     }
 
+    fn candidates(&self, trigger: Trigger, query: &str) -> Vec<Candidate> {
+        match trigger {
+            Trigger::Mention => self.people(query),
+            Trigger::Emoji => shortcodes::search(query, LIMIT)
+                .into_iter()
+                .map(|(code, emoji)| Candidate {
+                    id: emoji.into(),
+                    name: format!(":{code}:"),
+                    avatar_url: None,
+                })
+                .collect(),
+            Trigger::Command => shortcodes::commands(query)
+                .map(|c| Candidate {
+                    id: format!("/{} ", c.name),
+                    name: format!("/{}", c.name),
+                    avatar_url: None,
+                })
+                .collect(),
+        }
+    }
+
     /// The open room's members matching `query`, best first; `@room` too for those allowed.
-    fn candidates(&self, query: &str) -> Vec<Candidate> {
+    fn people(&self, query: &str) -> Vec<Candidate> {
         let me = self.snap.user_id.as_str();
         let mut ranked: Vec<(u8, Candidate)> = self
             .snap
@@ -133,7 +196,7 @@ impl AppState {
                 Some((
                     rank,
                     Candidate {
-                        user_id: m.user_id.clone(),
+                        id: m.user_id.clone(),
                         name: name.to_owned(),
                         avatar_url: m.avatar_url.clone(),
                     },
@@ -141,7 +204,7 @@ impl AppState {
             })
             .collect();
         if self.snap.details.can_mention_room && "room".starts_with(&query.to_lowercase()) {
-            let room = Candidate { user_id: ROOM.into(), name: "room".into(), avatar_url: None };
+            let room = Candidate { id: ROOM.into(), name: "room".into(), avatar_url: None };
             ranked.push((2, room));
         }
         ranked.sort_by(|a, b| {
@@ -152,11 +215,18 @@ impl AppState {
 
     /// Opens, narrows or closes the popover to follow what `field` now says.
     pub fn mention_draft_changed(&mut self, field: Field) {
+        if self.mentions.hint.as_ref().is_some_and(|(f, _)| *f == field) {
+            self.mentions.hint = None;
+        }
+        self.shortcode_typed(&field);
         let Some(edit) = self.field_edit(&field) else {
             return;
         };
         let text = edit.text.clone();
-        let found = token(edit).map(|(range, query)| (range, query.to_owned()));
+        let found: Vec<_> = tokens(edit)
+            .into_iter()
+            .map(|(trigger, range, query)| (trigger, range, query.to_owned()))
+            .collect();
         let mine = self.mentions.open.as_ref().is_some_and(|o| o.field == field);
         if self.mentions.dismissed.as_ref().is_some_and(|(f, t)| *f == field && *t == text) {
             return;
@@ -164,17 +234,19 @@ impl AppState {
         if self.mentions.dismissed.as_ref().is_some_and(|(f, _)| *f == field) {
             self.mentions.dismissed = None;
         }
-        let Some((range, query)) = found.filter(|(_, q)| !self.candidates(q).is_empty()) else {
+        let Some((trigger, range, query)) =
+            found.into_iter().find(|(trigger, _, q)| !self.candidates(*trigger, q).is_empty())
+        else {
             if mine {
                 self.mentions.open = None;
             }
             return;
         };
         let selected = match &self.mentions.open {
-            Some(o) if o.field == field && o.query == query => o.selected,
+            Some(o) if o.field == field && o.trigger == trigger && o.query == query => o.selected,
             _ => 0,
         };
-        self.mentions.open = Some(Open { field, range, query, selected });
+        self.mentions.open = Some(Open { field, trigger, range, query, selected });
     }
 
     /// Up/Down and Tab choose, Enter inserts and Escape closes while the popover is open over
@@ -186,7 +258,7 @@ impl AppState {
         if ev.mods.cmd || ev.mods.ctrl {
             return false;
         }
-        let n = self.candidates(&open.query).len();
+        let n = self.candidates(open.trigger, &open.query).len();
         let step: isize = match ev.key {
             Key::Escape => {
                 let text = self.field_edit(&field).map(|e| e.text.clone()).unwrap_or_default();
@@ -212,17 +284,27 @@ impl AppState {
         true
     }
 
-    /// Replaces the `@query` with the `index`th candidate as a pill, and a space after it.
+    /// Replaces the token with the `index`th candidate: a person as a pill and a space after
+    /// it, an emoji as itself, a command as its name and a space.
     fn insert_mention(&mut self, index: usize) {
         let Some(open) = self.mentions.open.take() else {
             return;
         };
-        let Some(pick) = self.candidates(&open.query).into_iter().nth(index) else {
+        let Some(pick) = self.candidates(open.trigger, &open.query).into_iter().nth(index) else {
             return;
         };
-        if let Some(edit) = self.field_edit(&open.field) {
-            edit.replace_with_pill(open.range, pick.user_id, &format!("@{}", pick.name));
+        let Some(edit) = self.field_edit(&open.field) else {
+            return;
+        };
+        if open.trigger == Trigger::Mention {
+            edit.replace_with_pill(open.range, pick.id, &format!("@{}", pick.name));
             edit.insert(" ");
+            return;
+        }
+        edit.set_selection(open.range.start, open.range.end);
+        edit.insert(&pick.id);
+        if let Some(composer) = open.field.composer() {
+            self.gif_draft_changed(composer);
         }
     }
 }
@@ -262,17 +344,36 @@ pub(crate) fn editable(body: &str) -> TextEdit {
     TextEdit::from_parts(text, pills, Vec::new())
 }
 
-/// The popover above its composer in `window` (`None`: the main window), or nothing.
+fn shows_in(s: &AppState, field: &Field, window: Option<&str>) -> bool {
+    field.window() == window && (*field != Field::Thread || s.snap.active_thread.is_some())
+}
+
+/// The popover above its composer in `window` (`None`: the main window), its hint, or nothing.
 pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
-    let open = s.mentions.open.as_ref()?;
-    if open.field.window() != window || (open.field == Field::Thread && s.snap.active_thread.is_none()) {
-        return None;
-    }
+    let Some(open) = s.mentions.open.as_ref().filter(|o| shows_in(s, &o.field, window)) else {
+        let (field, hint) = s.mentions.hint.as_ref().filter(|(f, _)| shows_in(s, f, window))?;
+        return Some(
+            text(hint.clone())
+                .key("command-hint")
+                .font(t.label())
+                .color(t.text_secondary)
+                .px(10.0)
+                .py(4.0)
+                .radius(radius::SM)
+                .fill(t.card)
+                .border(1.0, t.card_border)
+                .anchored_fit(field.frame_key(), Side::Top, Align::Start, 6.0),
+        );
+    };
     let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
     let mut list = col()
         .key("mentions")
         .role("listbox")
-        .label("People")
+        .label(match open.trigger {
+            Trigger::Mention => "People",
+            Trigger::Emoji => "Emoji",
+            Trigger::Command => "Commands",
+        })
         .w(WIDTH)
         .padding(4.0)
         .gap(2.0)
@@ -281,26 +382,32 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
         .border(1.0, t.card_border)
         .shadow(8.0, 24.0, Color::BLACK.alpha(if t.dark { 0.4 } else { 0.15 }))
         .anchored_fit(open.field.frame_key(), Side::Top, Align::Start, 8.0);
-    for (i, c) in s.candidates(&open.query).into_iter().enumerate() {
+    for (i, c) in s.candidates(open.trigger, &open.query).into_iter().enumerate() {
         let selected = i == open.selected;
         let input = open.field.input_key();
-        let (face, detail) = if c.user_id == ROOM {
+        let (face, detail) = if open.trigger == Trigger::Emoji {
+            (Some(text(c.id.clone()).font(t.body()).w(22.0 * scale).align(Align::Center)), String::new())
+        } else if open.trigger == Trigger::Command {
+            let about = shortcodes::COMMANDS.iter().find(|cmd| c.name[1..] == *cmd.name);
+            let detail = about.map(|cmd| format!("{} · {}", cmd.args, cmd.about)).unwrap_or_default();
+            (None, detail)
+        } else if c.id == ROOM {
             (
-                avatar::avatar(s, ROOM, "Room", None, 22.0 * scale, Shape::Room, t),
+                Some(avatar::avatar(s, ROOM, "Room", None, 22.0 * scale, Shape::Room, t)),
                 "Notify everyone in this room".to_owned(),
             )
         } else {
             (
-                avatar::avatar(
+                Some(avatar::avatar(
                     s,
-                    &c.user_id,
+                    &c.id,
                     &c.name,
                     c.avatar_url.as_deref(),
                     22.0 * scale,
                     Shape::Person,
                     t,
-                ),
-                c.user_id.clone(),
+                )),
+                c.id.clone(),
             )
         };
         list = list.child(
@@ -322,7 +429,7 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
                     s.insert_mention(i);
                     tx.focus(input, false);
                 })
-                .child(face)
+                .children(face)
                 .child(text(c.name).font(t.body()).color(t.text).shrink().truncate())
                 .child(text(detail).font(t.label()).color(t.text_secondary).grow(1.0).shrink().truncate()),
         );
@@ -347,7 +454,8 @@ mod tests {
     /// The names the popover lists, each drawn.
     fn shown(rt: &Runtime<AppState>) -> Vec<String> {
         let Some(open) = rt.state.mentions.open.as_ref() else { return Vec::new() };
-        let names: Vec<String> = rt.state.candidates(&open.query).into_iter().map(|c| c.name).collect();
+        let names: Vec<String> =
+            rt.state.candidates(open.trigger, &open.query).into_iter().map(|c| c.name).collect();
         for i in 0..names.len() {
             assert!(rt.find(&format!("mention-{i}")).is_some());
         }

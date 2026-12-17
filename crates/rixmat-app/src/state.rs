@@ -386,6 +386,9 @@ impl AppState {
         if parse_gif_command(&body).is_some() {
             return self.gif_submit(Composer::Main);
         }
+        let Some(body) = self.command(mentions::Field::Main, body) else {
+            return;
+        };
         self.draft.replace_text("");
         self.typing_stop();
         self.send_from(&reply_edit::room_surface(&room_id), room_id, body, None);
@@ -406,6 +409,9 @@ impl AppState {
         if parse_gif_command(&body).is_some() {
             return self.gif_submit(Composer::Thread);
         }
+        let Some(body) = self.command(mentions::Field::Thread, body) else {
+            return;
+        };
         self.thread_draft.replace_text("");
         self.send_from(&reply_edit::thread_surface(&root_id), room_id, body, Some(root_id));
     }

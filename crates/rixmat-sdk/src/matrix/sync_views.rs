@@ -34,7 +34,7 @@ use matrix_sdk::{
                 MediaSource,
                 encryption::RoomEncryptionEventContent,
                 message::{
-                    MessageFormat, MessageType, RoomMessageEventContent,
+                    EmoteMessageEventContent, MessageFormat, MessageType, RoomMessageEventContent,
                     RoomMessageEventContentWithoutRelation, TextMessageEventContent,
                 },
             },
@@ -384,6 +384,22 @@ impl Views {
                 self.spawn(async move |client, _| {
                     let timeline = timeline.get(&client).await?;
                     timeline.send(RoomMessageEventContent::from(message_content(&body)?).into()).await?;
+                    Ok(())
+                });
+            }
+            Action::SendEmote { room_id, body, thread_root, in_reply_to } => {
+                let body = body.trim().to_owned();
+                if body.is_empty() {
+                    return;
+                }
+                let timeline = self.timeline_for(&room_id, thread_root.as_deref());
+                self.spawn(async move |client, _| {
+                    let timeline = timeline.get(&client).await?;
+                    let content = emote_content(&body)?;
+                    match in_reply_to {
+                        Some(id) => timeline.send_reply(content, OwnedEventId::try_from(id)?).await?,
+                        None => timeline.send(RoomMessageEventContent::from(content).into()).await?,
+                    };
                     Ok(())
                 });
             }
@@ -1195,10 +1211,27 @@ fn linked_body(msgtype: &MessageType) -> String {
 /// A text message, with `m.mentions` and an HTML body when it mentions anyone.
 fn message_content(body: &str) -> Result<RoomMessageEventContentWithoutRelation> {
     let out = mentions::outgoing(body);
-    let content = match out.html {
-        Some(html) => RoomMessageEventContentWithoutRelation::text_html(out.body, html),
-        None => RoomMessageEventContentWithoutRelation::text_plain(out.body),
+    let content = match out.html.clone() {
+        Some(html) => RoomMessageEventContentWithoutRelation::text_html(out.body.clone(), html),
+        None => RoomMessageEventContentWithoutRelation::text_plain(out.body.clone()),
     };
+    tag_mentions(content, &out)
+}
+
+/// An `m.emote`, tagged like a text message.
+fn emote_content(body: &str) -> Result<RoomMessageEventContentWithoutRelation> {
+    let out = mentions::outgoing(body);
+    let emote = match out.html.clone() {
+        Some(html) => EmoteMessageEventContent::html(out.body.clone(), html),
+        None => EmoteMessageEventContent::plain(out.body.clone()),
+    };
+    tag_mentions(RoomMessageEventContentWithoutRelation::new(MessageType::Emote(emote)), &out)
+}
+
+fn tag_mentions(
+    content: RoomMessageEventContentWithoutRelation,
+    out: &mentions::Outgoing,
+) -> Result<RoomMessageEventContentWithoutRelation> {
     if out.user_ids.is_empty() && !out.room {
         return Ok(content);
     }
@@ -1233,7 +1266,8 @@ fn message_kind(msgtype: &MessageType, media: &MediaStore) -> MessageKind {
         MessageType::File(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
         MessageType::Audio(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
         MessageType::Video(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
-        MessageType::Text(_) | MessageType::Emote(_) => MessageKind::Text,
+        MessageType::Text(_) => MessageKind::Text,
+        MessageType::Emote(_) => MessageKind::Emote,
         MessageType::Notice(_) => MessageKind::Notice,
         MessageType::Image(image) => {
             let info = image.info.as_deref();

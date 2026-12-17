@@ -129,6 +129,8 @@ pub enum MessageKind {
         size: Option<u64>,
     },
     Notice,
+    /// An `m.emote`, as `/me` sends: the body is what the sender does.
+    Emote,
     /// Deleted by its sender or a moderator; the row stays as a quiet "Message deleted".
     Redacted,
     Other,
@@ -303,6 +305,13 @@ pub enum Action {
         body: String,
         thread_root: Option<String>,
     },
+    /// An action in the third person, as `/me` sends; with `in_reply_to` it answers that event.
+    SendEmote {
+        room_id: String,
+        body: String,
+        thread_root: Option<String>,
+        in_reply_to: Option<String>,
+    },
     SendAttachment {
         room_id: String,
         filename: String,
@@ -435,6 +444,7 @@ impl std::fmt::Debug for Action {
             Self::AcceptInvite { .. } => "AcceptInvite",
             Self::DeclineInvite { .. } => "DeclineInvite",
             Self::SendMessage { .. } => "SendMessage",
+            Self::SendEmote { .. } => "SendEmote",
             Self::SendAttachment { .. } => "SendAttachment",
             Self::ToggleReaction { .. } => "ToggleReaction",
             Self::Reply { .. } => "Reply",
@@ -863,6 +873,17 @@ impl Backend for FakeBackend {
                     read_by,
                     ..Default::default()
                 });
+            }
+            Action::SendEmote { room_id, body, thread_root, in_reply_to } => {
+                let reply_to = in_reply_to.and_then(|id| self.quote(&id));
+                let before = self.state.messages.len();
+                self.dispatch(Action::SendMessage { room_id, body, thread_root });
+                if self.state.messages.len() > before
+                    && let Some(sent) = self.state.messages.last_mut()
+                {
+                    sent.kind = MessageKind::Emote;
+                    sent.reply_to = reply_to;
+                }
             }
             Action::SendAttachment {
                 room_id,

@@ -104,13 +104,20 @@ impl AppState {
         if self.send_files(Draft::Popout(key)) {
             return;
         }
-        let Some(p) = self.popouts.iter_mut().find(|p| p.key == key) else {
+        let Some(body) =
+            self.popouts.iter().find(|p| p.key == key).map(|p| crate::mentions::outgoing(&p.draft))
+        else {
             return;
         };
-        let body = crate::mentions::outgoing(&p.draft);
         if body.trim().is_empty() {
             return;
         }
+        let Some(body) = self.command(crate::mentions::Field::Popout(key.to_owned()), body) else {
+            return;
+        };
+        let Some(p) = self.popouts.iter_mut().find(|p| p.key == key) else {
+            return;
+        };
         p.draft.replace_text("");
         let (room_id, thread_root) =
             (p.target.room_id().to_owned(), p.target.thread_root().map(str::to_owned));
