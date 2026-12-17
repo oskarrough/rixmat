@@ -37,6 +37,7 @@ pub(crate) struct AppState {
     pub(crate) gifs: GifPicker,
     pub(crate) mentions: mentions::Completer,
     pub(crate) files: Files,
+    pub(crate) profile: Option<crate::profile::Card>,
     pub(crate) emoji: Option<reactions::Picker>,
     /// Waiting replies, the message being edited and the delete prompt.
     pub(crate) respond: reply_edit::Respond,
@@ -100,6 +101,7 @@ impl AppState {
             gifs: GifPicker::default(),
             mentions: mentions::Completer::default(),
             files: Files::default(),
+            profile: None,
             emoji: None,
             respond: reply_edit::Respond::default(),
             menu: None,
@@ -268,6 +270,9 @@ impl AppState {
         self.snap = self.backend.snapshot();
         if self.snap.active_room != room_before || self.snap.active_thread != thread_before {
             self.emoji = None;
+            if self.profile.as_ref().is_some_and(|p| p.in_window(None)) {
+                self.profile = None;
+            }
         }
         if account(&self.snap) != before.as_deref() {
             if before.is_some() {
@@ -330,6 +335,7 @@ impl AppState {
         self.gifs = GifPicker::default();
         self.mentions = mentions::Completer::default();
         self.files.clear();
+        self.profile = None;
         self.emoji = None;
         self.forget_responses();
         self.menu = None;

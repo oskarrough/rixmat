@@ -43,6 +43,11 @@ pub(crate) const SCENES: &[Scene] = &[
         s.theme = theme::preset("Paper Light").unwrap_or_default();
         s.toggle_pins();
     }),
+    ("profile", profile),
+    ("profile-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        profile(s);
+    }),
     ("members", AppState::open_members),
     ("members-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
@@ -126,6 +131,12 @@ pub(crate) const SCENES: &[Scene] = &[
         };
     }),
 ];
+
+fn profile(s: &mut AppState) {
+    s.dispatch(Action::OpenThread(None));
+    s.profile =
+        s.snap.messages.iter().find(|m| m.id == "m8").map(|m| crate::profile::Card::sender(m, false, None));
+}
 
 /// The room with two people typing above the composer and read receipts under the messages.
 fn typing_scene(s: &mut AppState, paper: bool) {

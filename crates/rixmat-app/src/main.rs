@@ -14,6 +14,7 @@ mod palette;
 mod popout;
 mod prefs;
 mod presence;
+mod profile;
 mod reactions;
 mod reply_edit;
 mod scenes;

@@ -136,6 +136,9 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
         return;
     };
     s.viewers.remove(&key);
+    if s.profile.as_ref().is_some_and(|p| p.in_window(Some(&key))) {
+        s.profile = None;
+    }
     if s.emoji.as_ref().is_some_and(|p| p.in_window(Some(&key))) {
         s.emoji = None;
     }
@@ -244,6 +247,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         .children(draft.hint(s, t))
         .child(composer)
         .children(crate::mentions::popover(s, Some(key), t))
+        .children(crate::profile::popover(s, Some(key), t))
         .children(crate::reactions::popover(s, Some(key), t))
         .children(crate::menus::overlay(s, Some(key), t));
     draft.drop_target(s, root)
@@ -301,6 +305,21 @@ mod tests {
             rt.state.popouts[1].target,
             Target::Thread { room_id: "r-general".into(), root: "m1".into() }
         );
+    }
+
+    #[test]
+    fn popout_profile_uses_its_own_room_after_navigation() {
+        let mut rt = Runtime::new(AppState::default(), either, (480.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("popout-thread");
+        rt.state.open_room("r-design".into());
+        rt.click("sender-thread-m3");
+        assert!(rt.find("profile-card").is_some());
+        assert!(rt.state.profile.as_ref().unwrap().in_window(Some("popout-thread:m2")));
+        rt.click("member-remove");
+        let details = rt.state.snap.room_details("r-general").unwrap();
+        assert!(!details.members.iter().any(|m| m.user_id == "@kumbel:matrix.org"));
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-design"));
     }
 
     fn popout_look(compact: bool) -> (f32, f32, rune::Color) {

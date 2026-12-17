@@ -5,14 +5,13 @@ use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::{Action, Member, Role};
 use rune::tok::radius;
-use rune::{Cursor, El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
+use rune::{El, GrowthSpec, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
 use std::rc::Rc;
 
 #[derive(Default)]
 pub(crate) struct Panel {
     pub open: bool,
     filter: TextEdit,
-    selected: Option<String>,
     editing: Option<Edit>,
     value: TextEdit,
     leaving: bool,
@@ -197,7 +196,6 @@ fn roster(s: &AppState, t: Colors) -> El {
 fn member(s: &AppState, m: &Member, t: Colors) -> El {
     let id = m.user_id.clone();
     let mut line = row()
-        .key(format!("member-{id}"))
         .w_full()
         .gap(10.0)
         .center_y()
@@ -229,43 +227,8 @@ fn member(s: &AppState, m: &Member, t: Colors) -> El {
     if m.invited {
         line = line.child(text("Invited").font(t.label()).color(t.text_secondary));
     }
-    if id == s.snap.user_id {
-        return line;
-    }
-    let selected = s.members.selected.as_ref() == Some(&id);
-    line = line
-        .role("button")
-        .label(id.clone())
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .radius(radius::SM)
-        .hover_fill(t.hover)
-        .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            s.members.selected = (!selected).then(|| id.clone());
-            if !selected {
-                tx.scroll_into_view("member-actions");
-            }
-        });
-    if !selected {
-        return line;
-    }
-    let id = m.user_id.clone();
-    let mut actions = row().key("member-actions").w_full().flex_wrap().gap(6.0).px(6.0).pb(6.0).child(
-        pill_btn("member-message", "Message", true, t)
-            .on_press(move |s: &mut AppState| s.start_dm(id.clone())),
-    );
-    if m.can_remove {
-        let user_id = m.user_id.clone();
-        actions = actions.child(pill_btn("member-remove", "Remove from room", false, t).on_press(
-            move |s: &mut AppState| {
-                if let Some(room_id) = s.snap.active_room.clone() {
-                    s.dispatch(Action::RemoveMember { room_id, user_id: user_id.clone() });
-                }
-            },
-        ));
-    }
-    col().w_full().radius(radius::SM).fill(t.bg).child(line).child(actions)
+    let Some(room) = s.snap.active_room.as_deref() else { return line };
+    crate::profile::Card::member(room, &id).trigger(line.label(id).radius(radius::SM).hover_fill(t.hover))
 }
 
 #[cfg(test)]

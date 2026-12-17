@@ -32,6 +32,7 @@ pub(crate) fn message_row(
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
     let sender_name = sender_name(m);
     let pinned = s.snap.is_pinned(&m.room_id, &m.id);
+    let profile = crate::profile::Card::sender(m, in_thread, window);
     let mut header = row()
         .w_full()
         // Leave the name and time clear even while the bar floats over this row.
@@ -45,15 +46,16 @@ pub(crate) fn message_row(
         .gap(8.0)
         .center_y()
         .child(
-            text(sender_name.to_owned())
-                .key(format!("sender-{}", m.id))
-                .selectable(true)
-                .selection_color(t.accent.alpha(0.3))
-                .font(t.label())
-                .color(t.text)
-                .shrink()
-                .truncate()
-                .help(m.sender.clone()),
+            profile.clone().trigger(
+                text(sender_name.to_owned())
+                    .selectable(true)
+                    .selection_color(t.accent.alpha(0.3))
+                    .font(t.label())
+                    .color(t.text)
+                    .shrink()
+                    .truncate()
+                    .help(m.sender.clone()),
+            ),
         );
     if m.sender_ambiguous {
         header =
@@ -69,20 +71,20 @@ pub(crate) fn message_row(
     let (top, bottom) =
         (if grouped { t.message_py() / 2.0 } else { t.feed_gap() / 2.0 }, t.message_py() / 2.0);
     let line = t.body().line_px() + 2.0;
-    let gutter =
-        if grouped {
-            let time = TextStyle { size: t.label().size - 2.0, ..t.label() };
-            text(media::clock(m))
-                .font(time)
-                .color(t.text_secondary)
-                .group_opacity(0.0, 1.0)
-                .pin(Some(6.0), Some(top + (line - time.line_px()) / 2.0), None, None)
-                .w(width)
-                .align(Align::Center)
-        } else {
-            avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), width, Shape::Person, t)
-                .pin(Some(6.0), Some(top), None, None)
-        };
+    let gutter = if grouped {
+        let time = TextStyle { size: t.label().size - 2.0, ..t.label() };
+        text(media::clock(m))
+            .font(time)
+            .color(t.text_secondary)
+            .group_opacity(0.0, 1.0)
+            .pin(Some(6.0), Some(top + (line - time.line_px()) / 2.0), None, None)
+            .w(width)
+            .align(Align::Center)
+    } else {
+        let face =
+            avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), width, Shape::Person, t);
+        profile.clickable(face).pin(Some(6.0), Some(top), None, None)
+    };
     let mut card = col()
         .key(format!("msg-{}", m.id))
         .w_full()

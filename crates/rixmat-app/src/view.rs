@@ -103,6 +103,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(main)
         .children(gif_picker::popover(s, t))
         .children(mentions::popover(s, None, t))
+        .children(crate::profile::popover(s, None, t))
         .children(reactions::popover(s, None, t))
         .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))
