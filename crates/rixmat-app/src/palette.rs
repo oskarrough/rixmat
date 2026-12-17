@@ -2,8 +2,9 @@
 //! `#` narrows to rooms and spaces, `@` to people, `!` to actions; bare text searches all of
 //! them, grouped. Pasting a theme (JSON or an Omarchy `colors.toml`) offers to use it.
 
+use crate::state::AppState;
 use crate::theme::{self, Colors, ThemeDoc};
-use crate::{AppState, field};
+use crate::view::widgets::field;
 use rixmat_sdk::{Action, Snapshot};
 use rune::tok::{radius, type_};
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
@@ -413,6 +414,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::*;
     use rixmat_sdk::{Backend, FakeBackend};
 
     fn snap() -> Snapshot {
@@ -481,5 +483,70 @@ mod tests {
         assert_eq!(r.len(), 1);
         assert!(matches!(&r[0].cmd, Cmd::UseTheme(d) if d.name == "Mine"));
         assert!(results(&s, &t, "{broken").is_empty());
+    }
+
+    #[test]
+    fn cmd_k_opens_palette_and_keys_run_it() {
+        let mut rt = app_rt();
+        assert!(rt.find("palette").is_none());
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        assert!(rt.find("palette").is_some());
+
+        type_text(&mut rt, "#des");
+        assert_eq!(rt.state.palette.query.text, "#des");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-design"));
+        assert!(!rt.state.palette.open);
+        assert!(rt.find("palette").is_none());
+
+        // From inside the composer too, and Escape closes it.
+        rt.click("draft-input");
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        assert!(rt.find("palette").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("palette").is_none());
+    }
+
+    #[test]
+    fn palette_arrows_actions_and_clicks() {
+        let mut rt = app_rt();
+        rt.click("space-s-arbe");
+        rt.click("palette-open");
+        rt.frame(1.0 / 60.0);
+        type_text(&mut rt, "@");
+        rt.click("pal-0");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-maya"));
+        assert!(rt.find("palette").is_none());
+
+        rt.click("palette-open");
+        rt.frame(1.0 / 60.0);
+        type_text(&mut rt, "!");
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Up, Mods::NONE);
+        assert_eq!(rt.state.palette.selected, 1);
+        let chosen = rt.state.palette_results()[1].label.clone();
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(chosen, "Toggle Debug");
+        assert!(rt.state.snap.debug_inspector);
+
+        rt.click("palette-open");
+        rt.frame(1.0 / 60.0);
+        type_text(&mut rt, "!paper");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.theme.name, "Paper Light");
+    }
+
+    #[test]
+    fn pasting_a_theme_into_the_palette_uses_it() {
+        let mut rt = app_rt();
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        rt.paste("background = \"#101418\"\nforeground = \"#e0e6f0\"\naccent = \"#ff9e64\"");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("pal-0").is_some(), "{:?}", rt.state.palette.query.text);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.theme.name, "Omarchy");
+        assert_eq!(rt.state.theme.dark.as_ref().unwrap().accent, "#ff9e64");
     }
 }

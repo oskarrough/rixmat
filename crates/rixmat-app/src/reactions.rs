@@ -6,7 +6,8 @@ mod picker;
 
 pub use picker::{Picker, popover};
 
-use crate::{AppState, popout, theme::Colors};
+use crate::state::AppState;
+use crate::{popout, theme::Colors};
 use emoji::EMOJI;
 use rixmat_sdk::{Action, Message, Reaction};
 use rune::tok::{radius, type_};
@@ -170,4 +171,91 @@ pub fn attach(card: El, s: &AppState, m: &Message, in_thread: bool, window: Opti
         line = line.child(thread_button(m, window.is_some(), replies, t));
     }
     card.child(line)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    #[test]
+    fn actions_float_on_hover_and_take_keyboard_focus() {
+        let mut rt = app_rt();
+        let opacity = |rt: &Runtime<AppState>| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("actions-m1")).unwrap().opacity
+        };
+        let at_rest = rt.find("msg-m1").unwrap();
+        assert_eq!(opacity(&rt), 0.0);
+        assert!(rt.find("more-reactions-m1").is_none() && rt.find("replies-m1").is_none());
+        assert!(rt.find("more-reactions-m2").is_some() && rt.find("replies-m2").is_some());
+        rt.pointer_move(at_rest.0, at_rest.1);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(opacity(&rt), 1.0);
+        assert_eq!(rt.find("msg-m1"), Some(at_rest));
+        rt.pointer_move(0.0, 0.0);
+        rt.settle_all();
+        rt.focus_by_role_in("msg-m1", "button", "React with thumbs up");
+        press(&mut rt, Key::Right, Mods::NONE);
+        assert_eq!(rt.presented_focus_key(), Some("quick-m1-❤️"));
+        assert_eq!(opacity(&rt), 1.0);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("react-m1-❤️").is_some());
+    }
+
+    #[test]
+    fn pick_reactions_by_search_and_grid_and_dismiss_without_picking() {
+        let mut rt = app_rt();
+        rt.click("add-reaction-m1");
+        assert_eq!(rt.presented_focus_key(), Some("emoji-search"));
+        press(&mut rt, Key::Down, Mods::NONE);
+        type_text(&mut rt, "RoCket");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("emoji-picker").is_none());
+        assert!(rt.find("react-m1-🚀").is_some());
+        rt.click("more-reactions-m1");
+        press(&mut rt, Key::Right, Mods::NONE);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("react-m1-❤️").is_some());
+        rt.click("add-reaction-m1");
+        type_text(&mut rt, "no such emoji");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("emoji-picker").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("emoji-picker").is_none());
+        rt.click("more-reactions-m1");
+        rt.click("draft-input");
+        assert!(rt.state.emoji.is_none());
+        assert_eq!(rt.state.snap.messages[0].reactions.len(), 2);
+    }
+
+    #[test]
+    fn thread_picker_anchors_in_the_panel_and_reacts_to_the_right_event() {
+        let mut rt = app_rt();
+        rt.click("more-reactions-thread-m2");
+        let picker = rt.find("emoji-picker").unwrap();
+        assert!(picker.0 > rt.find("msg-m2").unwrap().0);
+        rt.click("emoji-0");
+        assert!(rt.state.snap.messages[1].reactions.iter().any(|r| r.key == "👍" && r.by_me));
+        rt.click("add-reaction-thread-m3");
+        type_text(&mut rt, "coffee");
+        rt.click("emoji-0");
+        assert!(rt.find("react-m3-☕").is_some());
+        rt.click("add-reaction-thread-m3");
+        rt.state.dispatch(Action::SelectRoom("r-maya".into()));
+        assert!(rt.state.emoji.is_none());
+    }
+
+    #[test]
+    fn bar_and_picker_stay_inside_a_small_window() {
+        let mut rt = app().headless_runtime((480.0, 400.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("close-thread");
+        let feed = rect(&rt, "timeline-pane").unwrap();
+        let bar = rect(&rt, "actions-m5").unwrap();
+        assert!(bar[0] >= feed[0] && bar[0] + bar[2] <= feed[0] + feed[2], "{bar:?} in {feed:?}");
+        rt.click("add-reaction-m5");
+        rt.frame(1.0 / 60.0);
+        let picker = rect(&rt, "emoji-picker").unwrap();
+        assert!(picker[1] >= 0.0 && picker[1] + picker[3] <= 400.0, "{picker:?}");
+    }
 }

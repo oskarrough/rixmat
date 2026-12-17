@@ -2,7 +2,11 @@
 //! with the main window, pins its target in the backend so it stays live
 //! while the main window moves on, and has a composer of its own.
 
-use crate::{AppState, composer, composer_input, composer_lines, message_row, pill_btn, theme};
+use crate::state::AppState;
+use crate::theme;
+use crate::view::composer::{composer, composer_input, composer_lines};
+use crate::view::timeline::message_row;
+use crate::view::widgets::pill_btn;
 use rixmat_sdk::Action;
 use rune::tok::type_;
 use rune::{
@@ -202,7 +206,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::view as main_view;
+    use crate::view::view as main_view;
     use rune::{Env, Runtime};
 
     /// The main window until a popout opens, then that popout's window.

@@ -2,7 +2,8 @@
 //! platform has menus; elsewhere (Linux) the request lands in `on_popup_menu` and
 //! the window it came from draws it.
 
-use crate::{AppState, popout, reactions, theme::Colors};
+use crate::state::AppState;
+use crate::{popout, reactions, theme::Colors};
 use rixmat_sdk::Message;
 use rune::{
     El, PointerPress, PopupEntry, PopupItem, PopupMenu, PopupMenuRequest, SelectionMenuContext,
@@ -178,6 +179,8 @@ pub fn overlay(s: &AppState, window: Option<&str>, t: Colors) -> Vec<El> {
 #[cfg(test)]
 mod tests {
     use super::permalink;
+    use crate::menus;
+    use crate::test_support::*;
 
     #[test]
     fn permalinks_escape_slashes_and_route_via_the_room_server() {
@@ -186,5 +189,64 @@ mod tests {
             "https://matrix.to/#/!abc:example.org/$a%2Fb+c?via=example.org"
         );
         assert_eq!(permalink("!v12room", None), "https://matrix.to/#/!v12room");
+    }
+
+    #[test]
+    fn right_click_a_message_for_its_menu() {
+        let mut rt = app_rt();
+        right_click_row(&mut rt, "msg-m1");
+        assert_eq!(menu_ids(&rt), ["copy-text", "copy-message-link", "reply-in-thread", "add-reaction"]);
+        pick(&mut rt, "copy-message-link");
+        assert!(rt.state.menu.is_none());
+        assert_eq!(
+            rt.take_copy_request().as_deref(),
+            Some(menus::permalink("r-general", Some("m1")).as_str())
+        );
+
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "copy-text");
+        let body = rt.state.snap.messages[0].body.clone();
+        assert_eq!(rt.take_copy_request().as_deref(), Some(body.as_str()));
+
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "add-reaction");
+        assert!(rt.find("emoji-picker").is_some());
+        press(&mut rt, Key::Escape, Mods::NONE);
+
+        rt.state.toggle_debug();
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "view-source");
+        assert!(rt.find("raw-m1").is_some());
+
+        right_click_row(&mut rt, "msg-m1");
+        pick(&mut rt, "reply-in-thread");
+        assert_eq!(rt.state.snap.active_thread.as_deref(), Some("m1"));
+        right_click_row(&mut rt, "msg-m1");
+        assert!(!menu_ids(&rt).contains(&"reply-in-thread".to_owned()), "already in the thread");
+        assert!(rt.find("add-reaction-thread-m1").is_some());
+    }
+
+    #[test]
+    fn right_click_on_text_keeps_copy_and_on_a_link_only_the_link_menu() {
+        let mut rt = app_rt();
+        let [x, y, ..] = text_at(&rt, "Sliding Sync");
+        right_click(&mut rt, (x + 20.0, y + 6.0));
+        let ids = menu_ids(&rt);
+        assert_eq!(ids.first().map(String::as_str), Some("copy"), "{ids:?}");
+        assert!(ids.contains(&"copy-message-link".to_owned()), "{ids:?}");
+        pick(&mut rt, "copy-message-link");
+        assert_eq!(
+            rt.take_copy_request().as_deref(),
+            Some(menus::permalink("r-general", Some("m1")).as_str())
+        );
+
+        let link = rect_where(&rt, |e| e.key.as_deref() == Some("https://spec.matrix.org"));
+        // The link wraps, so aim at its first word at the end of the first line.
+        right_click(&mut rt, (link[0] + link[2] - 8.0, link[1] + 6.0));
+        let ids = menu_ids(&rt);
+        assert!(
+            ids.contains(&"open-link".to_owned()) && !ids.contains(&"copy-message-link".to_owned()),
+            "{ids:?}"
+        );
     }
 }

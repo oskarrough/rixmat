@@ -1,0 +1,223 @@
+use super::widgets::{field, pill_btn};
+use super::{RAIL_W, SIDEBAR_W};
+use crate::avatar::{self, Shape};
+use crate::state::AppState;
+use crate::{menus, theme::Colors};
+use rixmat_sdk::Action;
+use rune::tok::{radius, type_};
+use rune::{Color, Cursor, El, ScrollSpec, col, el, row, spacer, text};
+
+pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
+    let accent = t.accent;
+    let all_active = s.snap.active_space.is_none();
+    let mut rail =
+        col().key("space-rail").w(RAIL_W).h_full().py(12.0).gap(8.0).items_center().fill(t.card).child(
+            el().key("space-all")
+                .role("button")
+                .label("All spaces")
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .size(38.0, 38.0)
+                .center()
+                .radius(radius::MD)
+                .fill(if all_active { accent } else { t.control_off })
+                .on_press(|s: &mut AppState| s.dispatch(Action::SelectSpace(None)))
+                .child(text("All").font(type_::LABEL).color(if all_active { t.on_accent } else { t.text })),
+        );
+    for space in &s.snap.spaces {
+        let id = space.id.clone();
+        let active = s.snap.active_space.as_deref() == Some(space.id.as_str());
+        rail = rail.child(
+            el().key(format!("space-{}", space.id))
+                .role("button")
+                .label(space.name.clone())
+                .help(space.name.clone())
+                .focusable(true)
+                .cursor(Cursor::Pointer)
+                .size(38.0, 38.0)
+                .center()
+                .radius(radius::MD)
+                .fill(if active { accent } else { t.control_off })
+                .on_press(move |s: &mut AppState| s.dispatch(Action::SelectSpace(Some(id.clone()))))
+                .child(text(space.badge.clone()).font(type_::TITLE).color(if active {
+                    t.on_accent
+                } else {
+                    t.text
+                })),
+        );
+    }
+    rail
+}
+
+pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
+    let accent = t.accent;
+    let mut list = col().w_full().gap(4.0);
+
+    let show_invites = !s.snap.invites.is_empty();
+    if show_invites {
+        list = list.child(text("Invites").font(type_::LABEL).color(t.text_secondary));
+        for inv in &s.snap.invites {
+            let accept_id = inv.room_id.clone();
+            let decline_id = inv.room_id.clone();
+            list = list.child(
+                col()
+                    .key(format!("inv-{}", inv.room_id))
+                    .w_full()
+                    .padding(8.0)
+                    .gap(6.0)
+                    .radius(radius::SM)
+                    .fill(t.card)
+                    .border(1.0, t.card_border)
+                    .child(text(inv.name.clone()).font(type_::BODY).color(t.text).truncate())
+                    .child(text(inv.inviter.clone()).font(type_::LABEL).color(t.text_secondary).truncate())
+                    .child(
+                        row()
+                            .gap(6.0)
+                            .child(pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t).on_press(
+                                move |s: &mut AppState| s.dispatch(Action::AcceptInvite(accept_id.clone())),
+                            ))
+                            .child(pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t).on_press(
+                                move |s: &mut AppState| s.dispatch(Action::DeclineInvite(decline_id.clone())),
+                            )),
+                    ),
+            );
+        }
+    }
+
+    let rooms_header = row()
+        .w_full()
+        .center_y()
+        .child(text("Rooms").font(type_::LABEL).color(t.text_secondary))
+        .child(spacer())
+        .child(
+            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
+                .h(22.0)
+                .px(8.0)
+                .help(if s.creating { "Cancel" } else { "New room or space" })
+                .on_press(|s: &mut AppState| s.creating = !s.creating),
+        );
+    list = list.child(if show_invites { rooms_header.pt(10.0) } else { rooms_header });
+    if s.creating {
+        list = list.child(create_form(s, t));
+    }
+    for room in s.snap.visible_rooms() {
+        let id = room.id.clone();
+        let selected = s.snap.active_room.as_deref() == Some(room.id.as_str());
+        let mut r = row()
+            .key(format!("room-{}", room.id))
+            .role("option")
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .w_full()
+            .px(10.0)
+            .py(8.0)
+            .gap(8.0)
+            .center_y()
+            .radius(radius::SM)
+            .fill(if selected { accent.alpha(0.18) } else { Color::TRANSPARENT })
+            .hover_fill(t.hover)
+            .on_press(move |s: &mut AppState| s.open_room(id.clone()))
+            .child(avatar::avatar(
+                s,
+                &room.id,
+                &room.name,
+                room.avatar_url.as_deref(),
+                28.0,
+                if room.is_dm { Shape::Person } else { Shape::Room },
+                t,
+            ))
+            .child(text(room.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate());
+        r = menus::room(r, &room.id);
+        if room.unread > 0 {
+            r = r.child(
+                el().px(6.0)
+                    .py(2.0)
+                    .radius(9.0)
+                    .fill(accent)
+                    .child(text(room.unread.to_string()).font(type_::LABEL).color(t.on_accent)),
+            );
+        }
+        list = list.child(r);
+    }
+
+    col()
+        .key("room-sidebar")
+        .w(SIDEBAR_W)
+        .h_full()
+        .min_h(0.0)
+        .padding(12.0)
+        .gap(8.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .child(list)
+}
+
+fn create_form(s: &AppState, t: Colors) -> El {
+    col()
+        .key("create-form")
+        .w_full()
+        .gap(6.0)
+        .pb(6.0)
+        .child(
+            field(&s.new_name, "new-name-input", "Name", "Name".into(), t)
+                .w_full()
+                .on_edit(|s: &mut AppState| &mut s.new_name)
+                .on_submit(|s: &mut AppState, _| s.create(false)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    pill_btn("new-encrypted", "Encrypted", s.new_encrypted, t)
+                        .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
+                )
+                .child(spacer())
+                .child(
+                    pill_btn("create-space", "Space", false, t).on_press(|s: &mut AppState| s.create(true)),
+                )
+                .child(pill_btn("create-room", "Room", true, t).on_press(|s: &mut AppState| s.create(false))),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::menus;
+    use crate::test_support::*;
+
+    #[test]
+    fn navigation_and_sending_go_through_backend() {
+        let mut rt = rt();
+        rt.click("space-s-home");
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-maya"));
+        rt.click("room-r-notes");
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-notes"));
+
+        rt.click("accept-r-rune");
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-rune"));
+        assert!(rt.state.snap.invites.is_empty());
+
+        rt.click("space-s-arbe");
+        rt.click("room-r-general");
+        rt.click("open-thread-m1");
+        assert_eq!(rt.state.snap.active_thread.as_deref(), Some("m1"));
+        rt.state.thread_draft.replace_text("threaded");
+        rt.click("send-thread");
+        assert_eq!(rt.state.snap.thread_reply_count("m1"), 1);
+
+        let before = rt.state.snap.timeline_messages().len();
+        rt.state.draft.replace_text("hello matrix");
+        rt.click("send-main");
+        assert_eq!(rt.state.snap.timeline_messages().len(), before + 1);
+        assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn right_click_a_room_to_copy_its_link() {
+        let mut rt = app_rt();
+        let room = rt.find("room-r-design").unwrap();
+        right_click(&mut rt, room);
+        assert_eq!(menu_ids(&rt), ["pop-out", "copy-room-link"]);
+        pick(&mut rt, "copy-room-link");
+        assert_eq!(rt.take_copy_request().as_deref(), Some(menus::permalink("r-design", None).as_str()));
+    }
+}

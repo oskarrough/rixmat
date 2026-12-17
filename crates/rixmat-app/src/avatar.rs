@@ -1,7 +1,7 @@
 //! Avatar primitive: a round image for people, a rounded square for rooms,
 //! falling back to initials on a colour keyed by the Matrix ID.
 
-use crate::AppState;
+use crate::state::AppState;
 use crate::theme::{self, Colors};
 use rune::{Color, El, SurfaceFit, TextStyle, el, text};
 

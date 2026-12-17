@@ -2,7 +2,9 @@
 //! Matrix event may be on screen in two panes and several windows at once.
 
 use super::emoji::{EMOJI, Emoji};
-use crate::{AppState, field, theme::Colors};
+use crate::state::AppState;
+use crate::theme::Colors;
+use crate::view::widgets::field;
 use rune::tok::{radius, type_};
 use rune::{Align, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 

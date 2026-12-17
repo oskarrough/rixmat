@@ -1,7 +1,8 @@
 //! Sign-in screen shown whenever the backend isn't signed in.
 
+use crate::state::AppState;
 use crate::theme::Colors;
-use crate::{AppState, field, pill_btn};
+use crate::view::widgets::{field, pill_btn};
 use rixmat_sdk::{Action, AuthState};
 use rune::tok::type_;
 use rune::{El, TextEdit, Tx, col, row, spacer, text};
@@ -39,7 +40,7 @@ impl SignInForm {
 }
 
 fn primary(key: &str, label: &str, t: Colors) -> El {
-    pill_btn(key, label, true, t).w_full().h(crate::COMPOSER_H)
+    pill_btn(key, label, true, t).w_full().h(crate::view::composer::COMPOSER_H)
 }
 
 fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> El {
@@ -148,4 +149,52 @@ pub fn view(s: &AppState, t: Colors) -> El {
             .child(body)
     };
     col().w_full().h_full().center().fill(t.bg).child(card)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+
+    #[test]
+    fn sign_out_then_sign_in_with_browser_or_password() {
+        let mut rt = rt();
+        sign_out(&mut rt);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.snap.auth, AuthState::SignedOut);
+        assert!(rt.find("signin-card").is_some());
+        assert!(rt.find("top-bar").is_none());
+        assert!(rt.find("password-input").is_none());
+
+        rt.click("signin-browser");
+        assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
+
+        sign_out(&mut rt);
+        rt.click("toggle-password");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("signin-browser").is_none());
+        assert!(rt.find("username-input").is_some());
+        rt.state.signin.username.replace_text("test");
+        rt.state.signin.password.replace_text("hunter2");
+        rt.click("signin-password");
+        assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
+        assert!(rt.state.signin.password.text.is_empty());
+    }
+
+    #[test]
+    fn sign_in_keyring_notice_is_not_an_error() {
+        let mut rt = rt();
+        sign_out(&mut rt);
+        rt.state.snap.auth = AuthState::Notice("No keyring is running".into());
+        // Direct state edits don't rerun the view; a click does.
+        rt.click("toggle-password");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("signin-notice").is_some());
+        assert!(rt.find("signin-error").is_none());
+        rt.state.snap.auth = AuthState::Failed("Keyring is locked".into());
+        rt.click("toggle-password");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("signin-error").is_some());
+        assert!(rt.find("signin-notice").is_none());
+    }
 }

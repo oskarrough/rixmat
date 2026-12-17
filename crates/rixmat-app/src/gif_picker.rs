@@ -1,8 +1,9 @@
 //! `/gif` in a composer: a popover above it that searches as you type, shows a
 //! grid of animated previews, and sends the chosen GIF as an attachment.
 
+use crate::fake_gif;
+use crate::state::AppState;
 use crate::theme::Colors;
-use crate::{AppState, fake_gif};
 use rixmat_sdk::gif::{self, GifClient, GifResult, parse_gif_command};
 use rixmat_sdk::{Action, AuthState};
 use rune::tok::{radius, type_};
@@ -522,6 +523,8 @@ fn tile(s: &AppState, i: usize, gif: &GifResult, t: Colors) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::*;
+    use rixmat_sdk::MessageKind;
 
     #[test]
     fn a_late_answer_for_an_older_search_changes_nothing() {
@@ -574,5 +577,96 @@ mod tests {
         s.send_gif(target(&me), gif(), bytes());
         let sent = s.snap.messages.last().map(|m| (m.room_id.as_str(), m.thread_root.as_deref()));
         assert_eq!(sent, Some(("r-maya", Some("m9"))));
+    }
+
+    fn last_gif(rt: &Runtime<AppState>) -> (String, String, Option<String>) {
+        let m = rt.state.snap.messages.last().unwrap();
+        assert!(matches!(&m.kind, MessageKind::Image { mime: Some(mime), .. } if mime == "image/gif"));
+        (m.body.clone(), m.room_id.clone(), m.thread_root.clone())
+    }
+
+    #[test]
+    fn typing_gif_opens_the_picker_and_arrows_enter_send() {
+        let mut rt = app_rt();
+        rt.click("room-r-design");
+        rt.click("draft-input");
+        let before = rt.state.snap.messages.len();
+        type_text(&mut rt, "/gif cats");
+        assert!(rt.find("gif-picker").is_some(), "opens without Enter");
+        assert!(rt.find("gif-11").is_some());
+        assert_eq!(rt.state.snap.messages.len(), before);
+
+        press(&mut rt, Key::Down, Mods::NONE);
+        assert_eq!(rt.state.gifs.selected(), 4, "Down keeps the column");
+        press(&mut rt, Key::Tab, Mods::NONE);
+        press(&mut rt, Key::Tab, Mods::NONE);
+        press(&mut rt, Key::Tab, Mods { shift: true, ..Mods::NONE });
+        assert_eq!(rt.state.gifs.selected(), 5, "Tab steps through tiles");
+        assert_eq!(rt.presented_focus_key(), Some("draft-input"), "Tab keeps focus");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(last_gif(&rt), ("cats nodding".into(), "r-design".into(), None));
+        assert_eq!(rt.state.snap.messages.len(), before + 1);
+        assert!(rt.state.draft.text.is_empty());
+        assert!(rt.find("gif-picker").is_none());
+    }
+
+    #[test]
+    fn left_and_right_move_the_caret_not_the_selection() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        type_text(&mut rt, "/gif cats");
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Left, Mods::NONE);
+        press(&mut rt, Key::Left, Mods::NONE);
+        press(&mut rt, Key::Right, Mods::NONE);
+        assert_eq!(rt.state.gifs.selected(), 4);
+        type_text(&mut rt, "x");
+        assert_eq!(rt.state.draft.text, "/gif catxs");
+        assert!(rt.find("gif-picker").is_some());
+    }
+
+    #[test]
+    fn escape_closes_the_picker_and_keeps_the_draft() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        type_text(&mut rt, "/gif dogs");
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("gif-picker").is_none());
+        assert_eq!(rt.state.draft.text, "/gif dogs");
+        type_text(&mut rt, "!");
+        assert!(rt.find("gif-picker").is_some(), "editing the query reopens it");
+    }
+
+    #[test]
+    fn a_gif_command_never_goes_out_as_text() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        let before = rt.state.snap.messages.len();
+        type_text(&mut rt, "/gif");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.messages.len(), before);
+        assert!(rt.find("gif-picker").is_some() && rt.find("gif-0").is_none(), "shows the hint");
+
+        // Dismissed, then Enter: reopens rather than sending.
+        press(&mut rt, Key::Escape, Mods::NONE);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        rt.click("send-main");
+        assert_eq!(rt.state.snap.messages.len(), before);
+        assert_eq!(rt.state.draft.text, "/gif");
+    }
+
+    #[test]
+    fn clicking_a_gif_in_the_thread_composer_replies_in_the_thread() {
+        let mut rt = app_rt();
+        rt.click("room-r-general");
+        rt.click("open-thread-m1");
+        rt.frame(1.0 / 60.0);
+        rt.click("thread-input");
+        type_text(&mut rt, "/gif wow");
+        assert!(rt.find("gif-picker").is_some());
+        rt.click("gif-2");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(last_gif(&rt), ("wow mind blown".into(), "r-general".into(), Some("m1".into())));
+        assert!(rt.state.thread_draft.text.is_empty() && rt.find("gif-picker").is_none());
     }
 }

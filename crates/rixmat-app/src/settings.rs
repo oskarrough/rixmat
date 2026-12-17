@@ -1,4 +1,7 @@
-use crate::{AppState, Colors, avatar, field, pill_btn, theme};
+use crate::state::AppState;
+use crate::theme::Colors;
+use crate::view::widgets::{field, pill_btn};
+use crate::{avatar, theme};
 use rixmat_sdk::{Action, VerifyState};
 use rune::tok::{radius, type_};
 use rune::{Cursor, El, ScrollSpec, col, el, hairline, row, spacer, text};
@@ -313,4 +316,50 @@ pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
             .center()
             .child(panel),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::*;
+    use rixmat_sdk::FakeBackend;
+
+    #[test]
+    fn verify_from_room_with_emojis() {
+        let mut rt = rt();
+        assert!(rt.find("recovery-key-input").is_none());
+        rt.click("verify-device");
+        assert!(rt.find("recovery-key-input").is_some());
+        rt.click("start-sas");
+        rt.click("mismatch-sas");
+        rt.click("dismiss-verify");
+        rt.click("start-sas");
+        rt.click("confirm-sas");
+        assert_eq!(rt.state.snap.verify, VerifyState::Verified);
+        rt.click("settings-close");
+        assert!(rt.find("verification-notice").is_none());
+    }
+
+    #[test]
+    fn accept_verification_in_account() {
+        let mut backend = FakeBackend::new();
+        backend.incoming_verification("@oskar:matrix.org");
+        let state = AppState::new(Box::new(backend));
+        let mut rt = Runtime::new(state, view, (1100.0, 720.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("verify-device");
+        rt.click("accept-verify");
+        assert!(rt.find("verify-sas").is_some());
+    }
+
+    #[test]
+    fn unlock_from_room_with_recovery_key() {
+        let mut rt = app_rt();
+        rt.click("verify-device");
+        rt.click("recovery-key-input");
+        type_text(&mut rt, "EsTc abcd");
+        rt.click("unlock-key");
+        assert!(rt.state.recovery_key.text.is_empty());
+        assert_eq!(rt.state.snap.verify, VerifyState::Verified);
+    }
 }

@@ -1,7 +1,7 @@
 //! What a message shows: Markdown text with safe links, inline images and
 //! animated GIFs decoded off the UI thread, and its time on the local clock.
 
-use crate::AppState;
+use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::{Backend, Media, Message, MessageKind};
 use rune::tok::{radius, type_};

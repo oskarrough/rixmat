@@ -1,7 +1,7 @@
 //! System notifications for new messages: a DM or a mention in a room the
 //! person isn't looking at. Clicking one opens that room and raises the window.
 
-use crate::AppState;
+use crate::state::AppState;
 use rixmat_sdk::{AuthState, Snapshot};
 use rune::AppHandle;
 use rune_notify::Notification;
