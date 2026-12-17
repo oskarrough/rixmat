@@ -1,29 +1,86 @@
-//! `/gif <query>` in the composer: search off the UI thread, show a short pick
-//! strip above the composer, send the chosen GIF as an attachment.
+//! `/gif` in a composer: a popover above it that searches as you type, shows a
+//! grid of animated previews, and sends the chosen GIF as an attachment.
 
 use crate::theme::Colors;
-use crate::{AppState, pill_btn};
-use rixmat_sdk::gif::{self, GifClient, GifResult};
+use crate::{AppState, fake_gif};
+use rixmat_sdk::gif::{self, GifClient, GifResult, parse_gif_command};
 use rixmat_sdk::{Action, AuthState};
-use rune::tok::type_;
-use rune::{El, row, spacer, text};
+use rune::tok::{radius, type_};
+use rune::{
+    Align, Color, Cursor, El, Image, Key, KeyEvent, ScrollSpec, Side, SurfaceFit, Tx, col, el, hairline, row,
+    spacer, text,
+};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-const PICKS: usize = 4;
+/// How many results a search asks for.
+const LIMIT: usize = 24;
+const COLS: usize = 4;
+const TILE: (f32, f32) = (104.0, 78.0);
+const GAP: f32 = 6.0;
+/// Quiet time after the last keystroke before a search goes out.
+const DEBOUNCE: Duration = Duration::from_millis(250);
+/// The size of a fake pick, as sent; previews are smaller.
+const FAKE_SENT: (u16, u16) = (240, 160);
 
-/// The smallest valid GIF: one transparent pixel, sent for fake picks.
-const PIXEL_GIF: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+/// Which composer the picker belongs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Composer {
+    #[default]
+    Main,
+    Thread,
+}
+
+impl Composer {
+    /// The field the popover sits above.
+    fn input_key(self) -> &'static str {
+        match self {
+            Self::Main => "draft-input",
+            Self::Thread => "thread-input",
+        }
+    }
+}
 
 #[derive(Default)]
-pub enum GifPicker {
+pub struct GifPicker {
+    composer: Composer,
+    query: String,
+    phase: Phase,
+    selected: usize,
+    source: Source,
+    /// The composer and draft Escape closed the picker on; it stays shut until that draft changes.
+    dismissed: Option<(Composer, String)>,
+    previews: HashMap<String, Preview>,
+}
+
+#[derive(Default)]
+enum Phase {
     #[default]
     Closed,
+    /// Open with nothing typed after `/gif`.
+    Hint,
     /// `id` tells this search's answer from a late one for an earlier search.
     Searching {
         id: u64,
-        query: String,
     },
-    Results(String, Vec<GifResult>),
+    Results(Vec<GifResult>),
+    Failed(String),
+}
+
+/// Where results come from, said in the popover's footer.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Source {
+    #[default]
+    Samples,
+    Keyless,
+    Giphy,
+}
+
+enum Preview {
+    Loading,
+    Ready(Image),
+    Failed,
 }
 
 /// Where a picked GIF goes, fixed at the pick: the download can land after the
@@ -34,58 +91,226 @@ struct Target {
     thread_root: Option<String>,
 }
 
+/// The newest search; an older one still waiting out its debounce gives up.
+static LATEST: AtomicU64 = AtomicU64::new(0);
+
+impl GifPicker {
+    pub fn is_open(&self) -> bool {
+        !matches!(self.phase, Phase::Closed)
+    }
+
+    /// Moves the selection, as the arrows do.
+    pub fn select(&mut self, index: usize) {
+        self.selected = index.min(self.results().len().saturating_sub(1));
+    }
+
+    fn results(&self) -> &[GifResult] {
+        match &self.phase {
+            Phase::Results(r) => r,
+            _ => &[],
+        }
+    }
+
+    /// Closes the picker and drops its previews.
+    fn close(&mut self) {
+        *self = Self { dismissed: self.dismissed.take(), ..Self::default() };
+    }
+}
+
 impl AppState {
-    /// Starts a search; without a live app handle (fake or headless) it answers with pretend GIFs.
-    pub fn search_gifs(&mut self, query: &str) {
-        let Some(handle) = self.handle.clone() else {
-            self.gifs = GifPicker::Results(query.to_owned(), fake_results(query));
+    fn composer_draft(&mut self, composer: Composer) -> &mut rune::TextEdit {
+        match composer {
+            Composer::Main => &mut self.draft,
+            Composer::Thread => &mut self.thread_draft,
+        }
+    }
+
+    /// Opens, updates or closes the picker to follow what the composer now says.
+    pub fn gif_draft_changed(&mut self, composer: Composer) {
+        let text = self.composer_draft(composer).text.clone();
+        let Some(query) = parse_gif_command(&text).map(str::to_owned) else {
+            if self.gifs.composer == composer {
+                self.gifs.dismissed = None;
+                self.gifs.close();
+            }
             return;
         };
-        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        self.gifs = GifPicker::Searching { id, query: query.to_owned() };
+        if self.gifs.dismissed.as_ref().is_some_and(|(c, t)| *c == composer && *t == text) {
+            return;
+        }
+        self.gifs.dismissed = None;
+        if self.gifs.is_open() && self.gifs.composer == composer && self.gifs.query == query {
+            return;
+        }
+        if self.gifs.composer != composer {
+            self.gifs.close();
+        }
+        self.gifs.composer = composer;
+        self.gifs.selected = 0;
+        if query.is_empty() {
+            self.gifs.query = query;
+            self.gifs.phase = Phase::Hint;
+        } else {
+            self.search_gifs(&query);
+        }
+    }
+
+    /// Starts a search after the debounce; without a live app handle (fake or
+    /// headless) it answers at once with sample GIFs.
+    pub fn search_gifs(&mut self, query: &str) {
+        self.gifs.query = query.to_owned();
+        let Some(handle) = self.handle.clone() else {
+            self.gifs.source = Source::Samples;
+            let results = fake_results(query);
+            for r in &results {
+                if let Some(n) = fake_index(&r.preview_url) {
+                    let image = self.images.decode(fake_gif::sample(n, 96, 72));
+                    self.gifs.previews.insert(r.id.clone(), Preview::Ready(image));
+                }
+            }
+            self.gifs.phase = Phase::Results(results);
+            return;
+        };
+        let client = GifClient::from_env();
+        self.gifs.source = if client.keyless() { Source::Keyless } else { Source::Giphy };
+        let id = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+        self.gifs.phase = Phase::Searching { id };
         let q = query.to_owned();
         gif::in_background(
             async move {
+                // This thread is the search's own, so blocking it is the debounce.
+                std::thread::sleep(DEBOUNCE);
+                if LATEST.load(Ordering::Relaxed) != id {
+                    return Ok(None);
+                }
                 let start = std::time::Instant::now();
-                let result = GifClient::from_env().search(&q, PICKS, 0).await;
+                let result = client.search(&q, LIMIT, 0).await;
                 rixmat_obs::record("gif_search", start.elapsed(), result.is_err());
-                result.map(|r| (q, r))
+                result.map(Some)
             },
-            move |result| handle.update(move |s: &mut AppState, _| s.gifs_found(id, result)),
+            move |result| {
+                if let Ok(None) = result {
+                    return;
+                }
+                handle.update(move |s: &mut AppState, _| {
+                    s.gifs_found(id, result.map(Option::unwrap_or_default))
+                })
+            },
         );
     }
 
     /// The answer to search `id`. Ignored, good or bad, once the picker closed
     /// or a newer search took over, so a late failure can't clear newer results.
-    fn gifs_found(&mut self, id: u64, result: Result<(String, Vec<GifResult>), String>) {
-        if !matches!(&self.gifs, GifPicker::Searching { id: open, .. } if *open == id) {
+    fn gifs_found(&mut self, id: u64, result: Result<Vec<GifResult>, String>) {
+        if !matches!(&self.gifs.phase, Phase::Searching { id: open } if *open == id) {
             return;
         }
+        self.gifs.selected = 0;
         match result {
-            Ok((q, results)) if results.is_empty() => {
-                self.gifs = GifPicker::Closed;
-                self.error = Some(format!("No GIFs found for “{q}”"));
+            Ok(results) => {
+                self.fetch_previews(&results);
+                self.gifs.phase = Phase::Results(results);
             }
-            Ok((q, results)) => self.gifs = GifPicker::Results(q, results),
-            Err(e) => {
-                self.gifs = GifPicker::Closed;
-                self.error = Some(e);
-            }
+            Err(e) => self.gifs.phase = Phase::Failed(e),
         }
     }
 
-    fn pick_gif(&mut self, index: usize) {
-        let GifPicker::Results(_, results) = std::mem::take(&mut self.gifs) else {
-            return;
-        };
-        let (Some(gif), Some(room_id)) = (results.into_iter().nth(index), self.snap.active_room.clone())
-        else {
-            return;
-        };
-        let target = Target { user_id: self.snap.user_id.clone(), room_id, thread_root: None };
+    fn fetch_previews(&mut self, results: &[GifResult]) {
         let Some(handle) = self.handle.clone() else {
-            return self.send_gif(target, gif, PIXEL_GIF.to_vec());
+            return;
+        };
+        let mut wanted = Vec::new();
+        for r in results {
+            if !self.gifs.previews.contains_key(&r.id) {
+                self.gifs.previews.insert(r.id.clone(), Preview::Loading);
+                wanted.push((r.id.clone(), r.preview_url.clone()));
+            }
+        }
+        gif::fetch_each(GifClient::from_env(), wanted, move |id, bytes| {
+            handle.update(move |s: &mut AppState, _| s.preview_landed(&id, bytes))
+        });
+    }
+
+    /// A preview download finished; kept only if the picker still waits for it.
+    fn preview_landed(&mut self, id: &str, bytes: Result<Vec<u8>, String>) {
+        let Some(slot @ Preview::Loading) = self.gifs.previews.get_mut(id) else {
+            return;
+        };
+        *slot = match bytes {
+            Ok(bytes) => Preview::Ready(self.images.decode(bytes)),
+            Err(_) => Preview::Failed,
+        };
+    }
+
+    /// Enter or Send on a `/gif` draft: sends the selected GIF, or reopens a
+    /// dismissed picker. The command text itself never goes out.
+    pub fn gif_submit(&mut self, composer: Composer) {
+        if self.gifs.is_open() && self.gifs.composer == composer {
+            if !self.gifs.results().is_empty() {
+                self.pick_gif(self.gifs.selected);
+            }
+            return;
+        }
+        self.gifs.dismissed = None;
+        self.gif_draft_changed(composer);
+    }
+
+    /// Arrows, Enter and Escape while the picker is open over `composer`.
+    pub fn gif_key(&mut self, composer: Composer, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if !self.gifs.is_open() || self.gifs.composer != composer || ev.mods.cmd || ev.mods.ctrl {
+            return false;
+        }
+        let n = self.gifs.results().len();
+        let step: isize = match ev.key {
+            Key::Escape => {
+                let text = self.composer_draft(composer).text.clone();
+                self.gifs.close();
+                self.gifs.dismissed = Some((composer, text));
+                return true;
+            }
+            Key::Enter => {
+                self.gif_submit(composer);
+                return true;
+            }
+            Key::Left => -1,
+            Key::Right => 1,
+            Key::Up => -(COLS as isize),
+            Key::Down => COLS as isize,
+            _ => return false,
+        };
+        if n == 0 {
+            return true;
+        }
+        let next = (self.gifs.selected as isize + step).clamp(0, n as isize - 1) as usize;
+        self.gifs.selected = next;
+        tx.scroll_into_view(format!("gif-{next}"));
+        true
+    }
+
+    fn pick_gif(&mut self, index: usize) {
+        let composer = self.gifs.composer;
+        let Some(gif) = self.gifs.results().get(index).cloned() else {
+            return;
+        };
+        let Some(room_id) = self.snap.active_room.clone() else {
+            return;
+        };
+        let thread_root = match composer {
+            Composer::Main => None,
+            Composer::Thread => match self.snap.active_thread.clone() {
+                Some(root) => Some(root),
+                None => return,
+            },
+        };
+        self.gifs.dismissed = None;
+        self.gifs.close();
+        self.composer_draft(composer).replace_text("");
+        let target = Target { user_id: self.snap.user_id.clone(), room_id, thread_root };
+        if let Some(n) = fake_index(&gif.original_url) {
+            return self.send_gif(target, gif, fake_gif::sample(n, FAKE_SENT.0, FAKE_SENT.1));
+        }
+        let Some(handle) = self.handle.clone() else {
+            return;
         };
         let url = gif.original_url.clone();
         gif::in_background(async move { GifClient::from_env().fetch_bytes(&url).await }, move |bytes| {
@@ -115,54 +340,166 @@ impl AppState {
     }
 }
 
+const FAKE_URL: &str = "fake-gif:";
+
+fn fake_index(url: &str) -> Option<usize> {
+    url.strip_prefix(FAKE_URL)?.parse().ok()
+}
+
 fn fake_results(query: &str) -> Vec<GifResult> {
-    ["dancing", "thumbs up", "mind blown", "high five"]
-        .iter()
-        .enumerate()
-        .map(|(i, what)| GifResult {
-            id: format!("fake{i}"),
-            title: format!("{query} {what}"),
-            alt_text: format!("{query} {what}"),
-            preview_url: String::new(),
-            original_url: String::new(),
-            width: Some(480),
-            height: Some(270),
-            size: Some(PIXEL_GIF.len() as u64),
-        })
-        .collect()
+    [
+        "dancing",
+        "thumbs up",
+        "mind blown",
+        "high five",
+        "slow clap",
+        "nodding",
+        "shrug",
+        "party",
+        "facepalm",
+        "wave",
+        "yes!",
+        "nope",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, what)| GifResult {
+        id: format!("fake{i}"),
+        title: format!("{query} {what}"),
+        alt_text: format!("{query} {what}"),
+        preview_url: format!("{FAKE_URL}{i}"),
+        original_url: format!("{FAKE_URL}{i}"),
+        width: Some(u32::from(FAKE_SENT.0)),
+        height: Some(u32::from(FAKE_SENT.1)),
+        size: None,
+    })
+    .collect()
 }
 
-/// The strip above the composer, or nothing while the picker is closed.
-pub fn strip(s: &AppState, t: Colors) -> Option<El> {
-    let bar = row().key("gif-strip").w_full().px(12.0).pt(10.0).gap(6.0).center_y();
-    let close =
-        pill_btn("gif-close", "Close", false, t).on_press(|s: &mut AppState| s.gifs = GifPicker::Closed);
-    match &s.gifs {
-        GifPicker::Closed => None,
-        GifPicker::Searching { query: q, .. } => Some(
-            bar.child(text(format!("Searching GIFs for “{q}”…")).font(type_::LABEL).color(t.text_secondary))
-                .child(spacer())
-                .child(close),
-        ),
-        GifPicker::Results(q, results) => {
-            let mut bar = bar.child(text(format!("GIF · {q}")).font(type_::LABEL).color(t.text_secondary));
-            for (i, gif) in results.iter().take(PICKS).enumerate() {
-                bar = bar.child(
-                    pill_btn(&format!("gif-pick-{i}"), &short(&gif.title), false, t)
-                        .on_press(move |s: &mut AppState| s.pick_gif(i)),
-                );
-            }
-            Some(bar.child(spacer()).child(close))
+/// The picker above its composer, or nothing while it's closed. Attach at the root.
+pub fn popover(s: &AppState, t: Colors) -> Option<El> {
+    let p = &s.gifs;
+    let thread_shown = s.snap.features.threads && s.snap.active_thread.is_some();
+    if !p.is_open() || (p.composer == Composer::Thread && !thread_shown) {
+        return None;
+    }
+    let width = TILE.0 * COLS as f32 + GAP * (COLS - 1) as f32 + 2.0 * 10.0;
+    let note = |label: String| {
+        el().w_full()
+            .h(TILE.1 * 2.0 + GAP)
+            .center()
+            .child(text(label).font(type_::BODY).color(t.text_secondary).wrap().max_w(width - 40.0))
+    };
+    let (status, body) = match &p.phase {
+        Phase::Closed | Phase::Hint => ("GIFs".to_owned(), note("Type to search GIFs".into())),
+        Phase::Searching { .. } => (format!("Searching “{}”…", p.query), grid(s, LIMIT.min(8), t)),
+        Phase::Results(r) if r.is_empty() => {
+            (format!("GIFs · {}", p.query), note(format!("No GIFs for “{}”", p.query)))
         }
-    }
+        Phase::Results(r) => (format!("GIFs · {}", p.query), grid(s, r.len(), t)),
+        Phase::Failed(e) => (
+            format!("GIFs · {}", p.query),
+            el().w_full()
+                .h(TILE.1 * 2.0 + GAP)
+                .center()
+                .child(text(e.clone()).font(type_::BODY).color(t.danger).wrap().max_w(width - 40.0)),
+        ),
+    };
+    let source = match p.source {
+        Source::Samples => "Sample GIFs, offline",
+        Source::Keyless => "No GIPHY_API_KEY: searching through Raycast's proxy",
+        Source::Giphy => "Powered by GIPHY",
+    };
+    let header = row()
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .center_y()
+        .child(text(status).font(type_::LABEL).color(t.text).shrink().truncate())
+        .child(spacer())
+        .child(text("↑↓←→ choose · ↵ send · esc close").font(type_::LABEL).color(t.text_secondary));
+    let footer = row()
+        .w_full()
+        .px(12.0)
+        .py(6.0)
+        .child(text(source).font(type_::LABEL).color(t.text_secondary).shrink().truncate());
+    Some(
+        col()
+            .key("gif-picker")
+            .role("listbox")
+            .label("GIFs")
+            .w(width)
+            .radius(radius::MD)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .shadow(8.0, 24.0, Color::BLACK.alpha(if t.dark { 0.4 } else { 0.15 }))
+            .clip_corners([radius::MD; 4])
+            .anchored_fit(p.composer.input_key(), Side::Top, Align::Start, 8.0)
+            .child(header)
+            .child(hairline(t.card_border))
+            .child(
+                col()
+                    .key("gif-scroll")
+                    .w_full()
+                    .max_h(TILE.1 * 3.0 + GAP * 2.0 + 20.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .scroll(ScrollSpec { stick_bottom: false })
+                    .child(body),
+            )
+            .child(hairline(t.card_border))
+            .child(footer),
+    )
 }
 
-fn short(title: &str) -> String {
-    const MAX: usize = 18;
-    match title.char_indices().nth(MAX) {
-        Some((cut, _)) => format!("{}…", title[..cut].trim_end()),
-        None => title.to_owned(),
+/// `count` tiles in rows of `COLS`: previews once results are in, blank ones while searching.
+fn grid(s: &AppState, count: usize, t: Colors) -> El {
+    let results = s.gifs.results();
+    let mut rows = col().w_full().padding(10.0).gap(GAP);
+    for start in (0..count).step_by(COLS) {
+        let mut line = row().gap(GAP);
+        for i in start..(start + COLS).min(count) {
+            line = line.child(match results.get(i) {
+                Some(gif) => tile(s, i, gif, t),
+                None => el().w(TILE.0).h(TILE.1).radius(radius::SM).fill(t.control_off),
+            });
+        }
+        rows = rows.child(line);
     }
+    rows
+}
+
+fn tile(s: &AppState, i: usize, gif: &GifResult, t: Colors) -> El {
+    let selected = i == s.gifs.selected;
+    let composer = s.gifs.composer;
+    let mut tile = el()
+        .key(format!("gif-{i}"))
+        .role("option")
+        .label(gif.title.clone())
+        .a11y_selected(selected)
+        .help(gif.title.clone())
+        .cursor(Cursor::Pointer)
+        .w(TILE.0)
+        .h(TILE.1)
+        .radius(radius::SM)
+        .fill(t.control_off)
+        .on_press(move |s: &mut AppState, tx: &mut Tx| {
+            s.gifs.selected = i;
+            s.pick_gif(i);
+            tx.focus(composer.input_key(), false);
+        });
+    tile = match s.gifs.previews.get(&gif.id) {
+        Some(Preview::Ready(image)) if image.error().is_none() => {
+            tile.pixels_fit(image.pixels(), SurfaceFit::Fill)
+        }
+        Some(Preview::Loading) => tile,
+        _ => tile
+            .center()
+            .child(text(gif.title.clone()).font(type_::LABEL).color(t.text_secondary).truncate().px(6.0)),
+    };
+    // An outline, not a border: the picture paints over the border box.
+    if selected { tile.outline(2.0, 2.0, t.accent) } else { tile.hover_fill(t.hover) }
 }
 
 #[cfg(test)]
@@ -171,32 +508,53 @@ mod tests {
 
     #[test]
     fn a_late_answer_for_an_older_search_changes_nothing() {
-        let mut s =
-            AppState { gifs: GifPicker::Searching { id: 2, query: "dogs".into() }, ..AppState::default() };
+        let mut s = AppState::default();
+        s.gifs.phase = Phase::Searching { id: 2 };
         s.gifs_found(1, Err("GIF search failed: timed out".into()));
-        assert!(matches!(&s.gifs, GifPicker::Searching { id: 2, .. }) && s.error.is_none());
-        s.gifs_found(2, Ok(("dogs".into(), fake_results("dogs"))));
+        assert!(matches!(&s.gifs.phase, Phase::Searching { id: 2 }));
+        s.gifs_found(2, Ok(fake_results("dogs")));
         s.gifs_found(1, Err("GIF search failed: timed out".into()));
-        assert!(matches!(&s.gifs, GifPicker::Results(q, r) if q == "dogs" && r.len() == 4));
+        assert_eq!(s.gifs.results().len(), 12);
         assert!(s.error.is_none());
+    }
+
+    #[test]
+    fn failures_and_empty_answers_stay_in_the_popover() {
+        let mut s = AppState::default();
+        s.gifs.phase = Phase::Searching { id: 7 };
+        s.gifs_found(7, Ok(Vec::new()));
+        assert!(matches!(&s.gifs.phase, Phase::Results(r) if r.is_empty()));
+        s.gifs.phase = Phase::Searching { id: 8 };
+        s.gifs_found(8, Err("GIF search failed: HTTP 429".into()));
+        assert!(matches!(&s.gifs.phase, Phase::Failed(_)) && s.error.is_none());
+    }
+
+    #[test]
+    fn a_late_preview_after_the_picker_closed_is_dropped() {
+        let mut s = AppState::default();
+        s.gifs.previews.insert("a".into(), Preview::Loading);
+        s.gifs.close();
+        s.preview_landed("a", Ok(fake_gif::sample(0, 8, 8)));
+        assert!(s.gifs.previews.is_empty());
     }
 
     #[test]
     fn a_picked_gif_goes_where_it_was_picked_and_only_for_that_account() {
         let mut s = AppState::default();
         let gif = || fake_results("x").remove(0);
+        let bytes = || fake_gif::sample(0, 8, 8);
         let target = |user: &str| Target {
             user_id: user.into(),
             room_id: "r-maya".into(),
             thread_root: Some("m9".into()),
         };
         let before = s.snap.messages.len();
-        s.send_gif(target("@someone-else:matrix.org"), gif(), PIXEL_GIF.to_vec());
+        s.send_gif(target("@someone-else:matrix.org"), gif(), bytes());
         assert_eq!(s.snap.messages.len(), before, "another account's pick is dropped");
 
         let me = s.snap.user_id.clone();
         s.dispatch(Action::SelectRoom("r-general".into()));
-        s.send_gif(target(&me), gif(), PIXEL_GIF.to_vec());
+        s.send_gif(target(&me), gif(), bytes());
         let sent = s.snap.messages.last().map(|m| (m.room_id.as_str(), m.thread_root.as_deref()));
         assert_eq!(sent, Some(("r-maya", Some("m9"))));
     }

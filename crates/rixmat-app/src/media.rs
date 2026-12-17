@@ -38,6 +38,11 @@ impl Images {
         self.decoded.borrow_mut().clear();
     }
 
+    /// Starts decoding `bytes` off the UI thread; the image fills in when done.
+    pub fn decode(&self, bytes: impl Into<Arc<[u8]>>) -> Image {
+        self.cache.load(bytes)
+    }
+
     /// The decoded image for `mxc_url`, starting the download or decode it still needs.
     fn get(&self, backend: &dyn Backend, mxc_url: &str) -> Result<Option<Image>, String> {
         if let Some(image) = self.decoded.borrow().get(mxc_url) {

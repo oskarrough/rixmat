@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod fake_gif;
 mod gif_picker;
 mod media;
 mod notify;
@@ -10,7 +11,7 @@ mod settings;
 mod signin;
 mod theme;
 
-use gif_picker::GifPicker;
+use gif_picker::{Composer, GifPicker};
 use rixmat_sdk::{
     Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
     gif::parse_gif_command,
@@ -75,7 +76,7 @@ impl AppState {
             creating: false,
             new_encrypted: true,
             inspected: None,
-            gifs: GifPicker::Closed,
+            gifs: GifPicker::default(),
             error: None,
             handle: None,
             palette: palette::Palette::default(),
@@ -209,7 +210,7 @@ impl AppState {
         }
         self.creating = false;
         self.inspected = None;
-        self.gifs = GifPicker::Closed;
+        self.gifs = GifPicker::default();
         self.error = None;
         self.images.clear();
         self.notifier = notify::Notifier::default();
@@ -234,10 +235,10 @@ impl AppState {
         if body.trim().is_empty() {
             return;
         }
-        self.draft.replace_text("");
-        if let Some(query) = parse_gif_command(&body) {
-            return self.search_gifs(query);
+        if parse_gif_command(&body).is_some() {
+            return self.gif_submit(Composer::Main);
         }
+        self.draft.replace_text("");
         self.dispatch(Action::SendMessage { room_id, body, thread_root: None });
     }
 
@@ -249,6 +250,9 @@ impl AppState {
         let body = self.thread_draft.text.clone();
         if body.trim().is_empty() {
             return;
+        }
+        if parse_gif_command(&body).is_some() {
+            return self.gif_submit(Composer::Thread);
         }
         self.thread_draft.replace_text("");
         self.dispatch(Action::SendMessage { room_id, body, thread_root: Some(root_id) });
@@ -790,6 +794,10 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
                 .grow(1.0)
                 .shrink()
                 .on_edit(|s: &mut AppState| &mut s.draft)
+                .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Main))
+                .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                    s.gif_key(Composer::Main, ev, tx)
+                })
                 .on_submit(|s: &mut AppState, _| s.send_main()),
         )
         .child(
@@ -835,7 +843,6 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
             .child(feed),
     )
     .child(hairline(t.card_border))
-    .children(gif_picker::strip(s, t))
     .child(composer)
 }
 
@@ -935,6 +942,10 @@ fn thread_pane(s: &AppState, t: Colors) -> El {
                         .grow(1.0)
                         .shrink()
                         .on_edit(|s: &mut AppState| &mut s.thread_draft)
+                        .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Thread))
+                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                            s.gif_key(Composer::Thread, ev, tx)
+                        })
                         .on_submit(|s: &mut AppState, _| s.send_thread()),
                 )
                 .child(
@@ -970,6 +981,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(top_bar(s, t))
         .child(hairline(t.card_border))
         .child(main)
+        .children(gif_picker::popover(s, t))
         .children(palette::overlay(s, t))
         .children(settings::overlay(s, t, cx))
 }
@@ -996,10 +1008,14 @@ fn spec() -> AppSpec<AppState> {
             }),
             ("paper", |s| s.theme = theme::preset("Paper Light").unwrap_or_default()),
             ("sas", |s| s.dispatch(Action::StartEmojiVerify)),
+            ("gif", |s| {
+                s.draft.replace_text("/gif party");
+                s.gif_draft_changed(Composer::Main);
+                s.gifs.select(5);
+            }),
             ("debug", |s| {
                 s.dispatch(Action::ToggleFeature(Feature::DebugInspector));
                 s.dispatch(Action::OpenThread(None));
-                s.search_gifs("party");
                 s.inspected = Some("m2".into());
                 s.creating = true;
                 s.dispatch(Action::DismissError);
@@ -1184,22 +1200,6 @@ mod tests {
     }
 
     #[test]
-    fn gif_command_offers_picks_and_sends_one() {
-        let mut rt = rt();
-        rt.state.draft.replace_text("/gif cats");
-        rt.click("send-main");
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("gif-strip").is_some());
-        assert!(rt.state.draft.text.is_empty());
-        rt.click("gif-pick-1");
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("gif-strip").is_none());
-        let sent = rt.state.snap.messages.last().unwrap();
-        assert_eq!(sent.body, "cats thumbs up");
-        assert!(matches!(&sent.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/gif"));
-    }
-
-    #[test]
     fn images_show_inline() {
         let rt = rt();
         assert!(rt.find("img-m5").is_some());
@@ -1328,6 +1328,77 @@ mod tests {
         assert_eq!(rt.state.theme.dark.as_ref().unwrap().accent, "#ff9e64");
     }
 
+    fn last_gif(rt: &Runtime<AppState>) -> (String, String, Option<String>) {
+        let m = rt.state.snap.messages.last().unwrap();
+        assert!(matches!(&m.kind, MessageKind::Image { mime: Some(mime), .. } if mime == "image/gif"));
+        (m.body.clone(), m.room_id.clone(), m.thread_root.clone())
+    }
+
+    #[test]
+    fn typing_gif_opens_the_picker_and_arrows_enter_send() {
+        let mut rt = app_rt();
+        rt.click("room-r-design");
+        rt.click("draft-input");
+        let before = rt.state.snap.messages.len();
+        type_text(&mut rt, "/gif cats");
+        assert!(rt.find("gif-picker").is_some(), "opens without Enter");
+        assert!(rt.find("gif-11").is_some());
+        assert_eq!(rt.state.snap.messages.len(), before);
+
+        press(&mut rt, Key::Right, Mods::NONE);
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(last_gif(&rt), ("cats nodding".into(), "r-design".into(), None));
+        assert_eq!(rt.state.snap.messages.len(), before + 1);
+        assert!(rt.state.draft.text.is_empty());
+        assert!(rt.find("gif-picker").is_none());
+    }
+
+    #[test]
+    fn escape_closes_the_picker_and_keeps_the_draft() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        type_text(&mut rt, "/gif dogs");
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("gif-picker").is_none());
+        assert_eq!(rt.state.draft.text, "/gif dogs");
+        type_text(&mut rt, "!");
+        assert!(rt.find("gif-picker").is_some(), "editing the query reopens it");
+    }
+
+    #[test]
+    fn a_gif_command_never_goes_out_as_text() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        let before = rt.state.snap.messages.len();
+        type_text(&mut rt, "/gif");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.messages.len(), before);
+        assert!(rt.find("gif-picker").is_some() && rt.find("gif-0").is_none(), "shows the hint");
+
+        // Dismissed, then Enter: reopens rather than sending.
+        press(&mut rt, Key::Escape, Mods::NONE);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        rt.click("send-main");
+        assert_eq!(rt.state.snap.messages.len(), before);
+        assert_eq!(rt.state.draft.text, "/gif");
+    }
+
+    #[test]
+    fn clicking_a_gif_in_the_thread_composer_replies_in_the_thread() {
+        let mut rt = app_rt();
+        rt.click("room-r-general");
+        rt.click("open-thread-m1");
+        rt.frame(1.0 / 60.0);
+        rt.click("thread-input");
+        type_text(&mut rt, "/gif wow");
+        assert!(rt.find("gif-picker").is_some());
+        rt.click("gif-2");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(last_gif(&rt), ("wow mind blown".into(), "r-general".into(), Some("m1".into())));
+        assert!(rt.state.thread_draft.text.is_empty() && rt.find("gif-picker").is_none());
+    }
+
     #[test]
     fn prefs_save_only_with_a_path_and_come_back() {
         let mut fake = AppState::default();
@@ -1411,7 +1482,7 @@ mod tests {
         for edit in [&s.draft, &s.thread_draft, &s.recovery_key, &s.invite] {
             assert!(edit.text.is_empty());
         }
-        assert!(s.error.is_none() && matches!(s.gifs, GifPicker::Closed));
+        assert!(s.error.is_none() && !s.gifs.is_open());
     }
 
     #[test]

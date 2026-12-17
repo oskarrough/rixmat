@@ -18,3 +18,4 @@
 - Markdown styles come from `Kit::from_palette` on the resolved theme in `media::markdown`, so they follow theme changes.
 - In headless Rune tests, assert focus with `Runtime::presented_focus_key()` after a frame; `focused_key()` is only available to Rune’s own test harness.
 - `rixmat-obs` keeps only structured tracing events (`cat`/`op`/`msg` literal labels, `error` redacted); free-form messages and Debug fields are discarded.
+- Anchored popovers (`gif_picker::popover`) attach at the view root and anchor to the input's key; a selection ring on a `pixels_fit` tile must be an `outline`, since the picture paints over the border. `fake_gif` makes animated sample GIFs in code for `--fake` renders; `--scene gif` snaps the picker.

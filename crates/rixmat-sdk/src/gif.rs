@@ -81,6 +81,11 @@ impl GifClient {
         &self.base_url
     }
 
+    /// Whether searches go through the keyless proxy because no API key is set.
+    pub fn keyless(&self) -> bool {
+        self.api_key.is_none()
+    }
+
     fn search_url(&self, query: &str, limit: usize, offset: usize) -> Result<Url, String> {
         let mut url = Url::parse(&self.base_url).map_err(|e| format!("bad GIF base url: {e}"))?;
         {
@@ -271,14 +276,39 @@ pub fn in_background<T: Send + 'static>(
     });
 }
 
-/// `"/gif cats"` → `Some("cats")`. Needs a non-empty query; `/giffy` doesn't count.
+/// Downloads every `(key, url)` at once on one background thread and hands
+/// each answer to `each` as it lands, for preview grids that fill in.
+pub fn fetch_each(
+    client: GifClient,
+    items: Vec<(String, String)>,
+    each: impl Fn(String, Result<Vec<u8>, String>) + Send + 'static,
+) {
+    in_background(
+        async move {
+            let mut set = tokio::task::JoinSet::new();
+            for (key, url) in items {
+                let client = client.clone();
+                set.spawn(async move { (key, client.fetch_bytes(&url).await) });
+            }
+            while let Some(done) = set.join_next().await {
+                if let Ok((key, bytes)) = done {
+                    each(key, bytes);
+                }
+            }
+            Ok(())
+        },
+        |_: Result<(), String>| {},
+    );
+}
+
+/// `"/gif cats"` → `Some("cats")`, and a bare `"/gif"` → `Some("")`, so the
+/// command never goes out as text; `/giffy` doesn't count.
 pub fn parse_gif_command(input: &str) -> Option<&str> {
     let rest = input.trim_start().strip_prefix("/gif")?;
-    if !rest.starts_with(char::is_whitespace) {
+    if !rest.is_empty() && !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    let query = rest.trim();
-    (!query.is_empty()).then_some(query)
+    Some(rest.trim())
 }
 
 #[cfg(test)]
@@ -395,6 +425,19 @@ mod tests {
         assert!(GifClient::new(None).fetch_bytes("ftp://x/a.gif").await.is_err());
     }
 
+    #[tokio::test]
+    async fn fetch_each_reports_every_download() {
+        let (base, _) = mock(b"GIF89a".to_vec(), "image/gif").await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let items = vec![("a".into(), format!("{base}/a.gif")), ("b".into(), "ftp://x/b.gif".into())];
+        fetch_each(GifClient::new(None), items, move |key, bytes| {
+            let _ = tx.send((key, bytes.is_ok()));
+        });
+        let mut got = vec![rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+        got.sort();
+        assert_eq!(got, [("a".to_owned(), true), ("b".to_owned(), false)]);
+    }
+
     #[test]
     fn debug_hides_the_api_key() {
         let shown = format!("{:?}", GifClient::new(Some("SECRET-KEY".into())));
@@ -413,8 +456,8 @@ mod tests {
     fn gif_command() {
         assert_eq!(parse_gif_command("/gif cats"), Some("cats"));
         assert_eq!(parse_gif_command("  /gif   happy dance  "), Some("happy dance"));
-        assert_eq!(parse_gif_command("/gif"), None);
-        assert_eq!(parse_gif_command("/gif   "), None);
+        assert_eq!(parse_gif_command("/gif"), Some(""));
+        assert_eq!(parse_gif_command("/gif   "), Some(""));
         assert_eq!(parse_gif_command("/giffy cats"), None);
         assert_eq!(parse_gif_command("hello /gif cats"), None);
     }
