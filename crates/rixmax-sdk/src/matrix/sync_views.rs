@@ -5,6 +5,7 @@
 use crate::{
     Action, Feature, Invite, Message, MessageKind, Reaction, Room, Snapshot, Space,
 };
+use super::media::MediaStore;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -56,8 +57,7 @@ const BACKFILL: u16 = 50;
 pub(super) enum Update {
     Rooms { rooms: Vec<Room>, invites: Vec<Invite> },
     Spaces { spaces: Vec<Space>, parents: HashMap<String, Vec<String>> },
-    Timeline { room_id: String, messages: Vec<Message> },
-    Thread { root: String, messages: Vec<Message> },
+    Timeline { room_id: String, root: Option<String>, messages: Vec<Message> },
     Select(String),
     Failed(String),
 }
@@ -88,13 +88,21 @@ pub(super) struct Views {
     spaces: Option<Task>,
     timeline: Option<Live>,
     thread: Option<Live>,
+    /// Rooms and threads a popout keeps open, with their latest messages.
+    pinned: HashMap<(String, Option<String>), (Live, Vec<Message>)>,
+    media: Arc<MediaStore>,
     parents: HashMap<String, Vec<String>>,
     main: Vec<Message>,
     replies: Vec<Message>,
 }
 
 impl Views {
-    pub(super) fn start(client: Client, room_list: Arc<RoomListService>, state: &Snapshot) -> Self {
+    pub(super) fn start(
+        client: Client,
+        room_list: Arc<RoomListService>,
+        media: Arc<MediaStore>,
+        state: &Snapshot,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut views = Self {
             client,
@@ -106,6 +114,8 @@ impl Views {
             spaces: None,
             timeline: None,
             thread: None,
+            pinned: HashMap::new(),
+            media,
             parents: HashMap::new(),
             main: Vec::new(),
             replies: Vec::new(),
@@ -142,17 +152,23 @@ impl Views {
                 self.fill_space_ids(state);
             }
             Update::Spaces { .. } => (),
-            Update::Timeline { room_id, messages } => {
+            Update::Timeline { room_id, root: None, messages } => {
+                if let Some((_, pinned)) = self.pinned.get_mut(&(room_id.clone(), None)) {
+                    pinned.clone_from(&messages);
+                }
                 if state.active_room.as_ref() == Some(&room_id) {
                     self.main = messages;
-                    self.merge(state);
                 }
+                self.merge(state);
             }
-            Update::Thread { root, messages } => {
+            Update::Timeline { room_id, root: Some(root), messages } => {
+                if let Some((_, pinned)) = self.pinned.get_mut(&(room_id, Some(root.clone()))) {
+                    pinned.clone_from(&messages);
+                }
                 if state.active_thread.as_ref() == Some(&root) {
                     self.replies = messages;
-                    self.merge(state);
                 }
+                self.merge(state);
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
             Update::Failed(message) => state.last_error = Some(message),
@@ -171,6 +187,15 @@ impl Views {
                 if root.is_none() || state.features.threads {
                     state.active_thread = root;
                     self.open_thread(state).await;
+                }
+            }
+            Action::Pin { room_id, thread_root, pinned } => {
+                let key = (room_id, thread_root);
+                if !pinned {
+                    self.pinned.remove(&key);
+                    self.merge(state);
+                } else if !self.pinned.contains_key(&key) {
+                    self.pin(key, state).await;
                 }
             }
             Action::AcceptInvite(room_id) => self.spawn(async move |client, tx| {
@@ -228,6 +253,7 @@ impl Views {
                 let candidates: Vec<_> = [&self.thread, &self.timeline]
                     .into_iter()
                     .flatten()
+                    .chain(self.pinned.values().map(|(live, _)| live))
                     .filter(|live| live.room_id == room_id)
                     .map(|live| live.timeline.clone())
                     .collect();
@@ -342,6 +368,24 @@ impl Views {
         }
     }
 
+    async fn pin(&mut self, (room_id, root): (String, Option<String>), state: &mut Snapshot) {
+        let focus = match &root {
+            None => TimelineFocus::Live { hide_threaded_events: state.features.threads },
+            Some(root) => match EventId::parse(root) {
+                Ok(thread_id) => TimelineFocus::Thread { thread_id },
+                Err(_) => return,
+            },
+        };
+        match self.build(&room_id, focus).await {
+            Ok(timeline) => {
+                let task = self.timeline_task(timeline.clone(), room_id.clone(), root.clone());
+                let live = Live { room_id: room_id.clone(), root: root.clone(), timeline, _task: task };
+                self.pinned.insert((room_id, root), (live, Vec::new()));
+            }
+            Err(e) => state.last_error = Some(format!("Cannot open popout: {e:#}")),
+        }
+    }
+
     async fn build(&self, room_id: &str, focus: TimelineFocus) -> Result<Arc<Timeline>> {
         let room = self.client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
         Ok(Arc::new(room.timeline_builder().with_focus(focus).build().await?))
@@ -351,11 +395,14 @@ impl Views {
     /// to build one if it isn't open.
     fn timeline_for(&self, room_id: &str, thread_root: Option<&str>) -> Target {
         let open = if thread_root.is_some() { &self.thread } else { &self.timeline };
+        let key = (room_id.to_owned(), thread_root.map(str::to_owned));
+        let open = open
+            .as_ref()
+            .filter(|live| live.room_id == room_id && live.root.as_deref() == thread_root)
+            .or_else(|| self.pinned.get(&key).map(|(live, _)| live));
         match open {
-            Some(live) if live.room_id == room_id && live.root.as_deref() == thread_root => {
-                Target::Open(live.timeline.clone())
-            }
-            _ => Target::Build(room_id.to_owned(), thread_root.map(str::to_owned)),
+            Some(live) => Target::Open(live.timeline.clone()),
+            None => Target::Build(key.0, key.1),
         }
     }
 
@@ -380,14 +427,16 @@ impl Views {
     }
 
     fn merge(&self, state: &mut Snapshot) {
-        let mut messages = self.main.clone();
-        messages.extend(
-            self.replies
-                .iter()
-                .filter(|r| !self.main.iter().any(|m| m.id == r.id))
-                .cloned(),
-        );
-        state.messages = messages;
+        let mut seen = std::collections::HashSet::new();
+        let pinned = self.pinned.values().flat_map(|(_, messages)| messages);
+        state.messages = self
+            .main
+            .iter()
+            .chain(&self.replies)
+            .chain(pinned)
+            .filter(|m| seen.insert(m.id.as_str()))
+            .cloned()
+            .collect();
     }
 
     fn rooms_task(&self, invites: bool) -> Task {
@@ -491,6 +540,7 @@ impl Views {
         let tx = self.tx.clone();
         let mut debug = self.debug.subscribe();
         let me = self.client.user_id().map(ToOwned::to_owned);
+        let media = self.media.clone();
         let live = timeline.clone();
         let is_main = root.is_none();
         let watch = tokio::spawn(async move {
@@ -500,12 +550,9 @@ impl Views {
                 let show_json = *debug.borrow_and_update();
                 let messages = items
                     .iter()
-                    .filter_map(|item| project(item, &room_id, root.as_deref(), me.as_deref(), show_json))
+                    .filter_map(|item| project(item, &room_id, root.as_deref(), me.as_deref(), show_json, &media))
                     .collect();
-                let update = match &root {
-                    None => Update::Timeline { room_id: room_id.clone(), messages },
-                    Some(root) => Update::Thread { root: root.clone(), messages },
-                };
+                let update = Update::Timeline { room_id: room_id.clone(), root: root.clone(), messages };
                 if tx.send(update).is_err() {
                     break;
                 }
@@ -556,12 +603,13 @@ fn project(
     root: Option<&str>,
     me: Option<&UserId>,
     show_json: bool,
+    media: &MediaStore,
 ) -> Option<Message> {
     let event = item.as_event()?;
     let msglike = event.content().as_msglike()?;
     let id = event_id(event)?;
     let (body, kind) = match &msglike.kind {
-        MsgLikeKind::Message(m) => (m.body().to_owned(), message_kind(m.msgtype())),
+        MsgLikeKind::Message(m) => (m.body().to_owned(), message_kind(m.msgtype(), media)),
         MsgLikeKind::Sticker(s) => (s.content().body.clone(), MessageKind::Other),
         MsgLikeKind::Redacted => ("Message deleted".into(), MessageKind::Other),
         MsgLikeKind::UnableToDecrypt(_) => ("Unable to decrypt this message".into(), MessageKind::Other),
@@ -586,7 +634,8 @@ fn project(
         room_id: room_id.to_owned(),
         sender: event.sender().to_string(),
         body,
-        time: clock(u64::from(event.timestamp().0)),
+        time: String::new(),
+        timestamp_ms: Some(u64::from(event.timestamp().0)),
         kind,
         reactions,
         thread_replies: msglike.thread_summary.as_ref().map_or(0, |s| s.num_replies),
@@ -601,17 +650,19 @@ fn event_id(event: &EventTimelineItem) -> Option<String> {
         .or_else(|| event.transaction_id().map(ToString::to_string))
 }
 
-fn message_kind(msgtype: &MessageType) -> MessageKind {
+fn message_kind(msgtype: &MessageType, media: &MediaStore) -> MessageKind {
     match msgtype {
         MessageType::Text(_) | MessageType::Emote(_) => MessageKind::Text,
         MessageType::Notice(_) => MessageKind::Notice,
         MessageType::Image(image) => {
             let info = image.info.as_deref();
+            let mxc_url = match &image.source {
+                MediaSource::Plain(uri) => uri.to_string(),
+                MediaSource::Encrypted(file) => file.url.to_string(),
+            };
+            media.note(&mxc_url, &image.source);
             MessageKind::Image {
-                mxc_url: match &image.source {
-                    MediaSource::Plain(uri) => uri.to_string(),
-                    MediaSource::Encrypted(file) => file.url.to_string(),
-                },
+                mxc_url,
                 mime: info.and_then(|i| i.mimetype.clone()),
                 width: info.and_then(|i| i.width).and_then(to_u32),
                 height: info.and_then(|i| i.height).and_then(to_u32),
@@ -687,12 +738,6 @@ fn badge(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// HH:MM in UTC.
-fn clock(millis: u64) -> String {
-    let minutes = millis / 60_000;
-    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
-}
-
 fn pretty_json(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .and_then(|v| serde_json::to_string_pretty(&v))
@@ -704,9 +749,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clock_and_badge() {
-        assert_eq!(clock(0), "00:00");
-        assert_eq!(clock((13 * 60 + 7) * 60_000 + 59_999), "13:07");
+    fn badges() {
         assert_eq!(badge("#arbe"), "A");
         assert_eq!(badge(""), "");
     }

@@ -2771,6 +2771,7 @@ version = "0.1.0"
 dependencies = [
  "rixmax-sdk",
  "rune",
+ "rune-kit",
 ]
 
 [[package]]
@@ -3164,6 +3165,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rune-headless"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
+dependencies = [
+ "rune",
+]
+
+[[package]]
 name = "rune-host"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
@@ -3242,8 +3251,34 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
 
 [[package]]
+name = "rune-kit"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
+dependencies = [
+ "rune-kit-core",
+]
+
+[[package]]
+name = "rune-kit-core"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
+dependencies = [
+ "procwatch",
+ "rune",
+ "rune-headless",
+ "rune-markdown",
+ "rune-motion",
+ "rune-unicode",
+]
+
+[[package]]
 name = "rune-layout"
 version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
+
+[[package]]
+name = "rune-markdown"
+version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=adbf9107d950adb48d37ef40153ec8e918a2b6fa#adbf9107d950adb48d37ef40153ec8e918a2b6fa"
 
 [[package]]

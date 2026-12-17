@@ -3,7 +3,7 @@
 //! `scripts/dev-server.sh user alice secret123 && scripts/dev-server.sh user bob secret123`
 //! `XDG_DATA_HOME=$(mktemp -d) cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1`
 
-use rixmax_sdk::{Action, AuthState, Backend, Feature, MatrixBackend, Message, Snapshot};
+use rixmax_sdk::{Action, AuthState, Backend, FAKE_GIF, Feature, Media, MatrixBackend, Message, MessageKind, Snapshot};
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -162,6 +162,43 @@ fn two_users_talk_in_an_encrypted_room() {
         s.thread_messages().iter().any(|m| m.body == "in a thread" && m.sender == "@bob:localhost")
     });
     assert!(snap.messages.iter().all(|m| !m.body.starts_with("Unable to decrypt")));
+
+    // An encrypted image arrives as bytes Bob's side can decrypt.
+    alice.act(Action::SendAttachment {
+        room_id: room_id.clone(),
+        filename: "ship-it.gif".into(),
+        mime: "image/gif".into(),
+        bytes: FAKE_GIF.to_vec(),
+        width: Some(240),
+        height: Some(135),
+        body: String::new(),
+        thread_root: None,
+    });
+    let snap = bob.until("image", |s| find(s, "ship-it.gif").is_some());
+    let MessageKind::Image { mxc_url, .. } = find(&snap, "ship-it.gif").unwrap().kind.clone() else {
+        panic!("not an image");
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let bytes = loop {
+        match bob.backend.media(&mxc_url) {
+            Media::Ready(bytes) => break bytes,
+            Media::Failed(e) => panic!("{e}"),
+            Media::Loading => {
+                assert!(Instant::now() < deadline, "image never downloaded");
+                let _ = bob.rx.recv_timeout(Duration::from_millis(500));
+            }
+        }
+    };
+    assert_eq!(&*bytes, FAKE_GIF);
+
+    // A pinned room stays live while Bob looks elsewhere, as a popout needs.
+    bob.act(Action::Pin { room_id: room_id.clone(), thread_root: None, pinned: true });
+    bob.act(Action::CreateRoom { name: format!("{name}-other"), encrypted: false, space_id: None });
+    bob.until("moved away", |s| s.active_room.as_ref().is_some_and(|r| *r != room_id));
+    alice.act(Action::SendMessage { room_id: room_id.clone(), body: "still there?".into(), thread_root: None });
+    bob.until("pinned room still live", |s| {
+        s.room_messages(&room_id).iter().any(|m| m.body == "still there?")
+    });
 
     bob.sign_out();
     alice.sign_out();

@@ -1,9 +1,10 @@
 mod loopback;
+mod media;
 mod session;
 mod sync_views;
 mod verify;
 
-use crate::{Action, AuthState, Backend, Snapshot};
+use crate::{Action, AuthState, Backend, Media, Snapshot};
 use anyhow::{Context, Result, ensure};
 use matrix_sdk::{
     Client, ThreadingSupport,
@@ -33,6 +34,7 @@ use url::Url;
 pub struct MatrixBackend {
     actions: mpsc::Sender<Action>,
     snapshots: watch::Receiver<Arc<Snapshot>>,
+    media: Arc<media::MediaStore>,
 }
 
 impl MatrixBackend {
@@ -57,14 +59,16 @@ impl MatrixBackend {
             auth: AuthState::Restoring,
             ..Default::default()
         }));
+        let (media, media_rx) = media::MediaStore::new();
+        let store = media.clone();
         std::thread::Builder::new()
             .name("rixmax-matrix".into())
             .stack_size(8 * 1024 * 1024)
             .spawn(move || {
-                let mut actor = Actor { rx, tx, on_change, dir };
+                let mut actor = Actor { rx, tx, on_change, dir, media: store, media_rx };
                 runtime.block_on(actor.run());
             })?;
-        Ok(Self { actions, snapshots })
+        Ok(Self { actions, snapshots, media })
     }
     pub fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
         self.snapshots.clone()
@@ -80,6 +84,9 @@ impl Backend for MatrixBackend {
             tracing::warn!("Matrix action queue full or closed");
         }
     }
+    fn media(&self, mxc_url: &str) -> Media {
+        self.media.get(mxc_url)
+    }
 }
 
 struct Actor {
@@ -87,6 +94,8 @@ struct Actor {
     tx: watch::Sender<Arc<Snapshot>>,
     on_change: Box<dyn Fn() + Send>,
     dir: Option<PathBuf>,
+    media: Arc<media::MediaStore>,
+    media_rx: mpsc::UnboundedReceiver<media::Request>,
 }
 
 impl Actor {
@@ -251,13 +260,18 @@ impl Actor {
             user_id: client.user_id().context("Session has no user")?.to_string(),
             ..Default::default()
         };
-        let mut views = sync_views::Views::start(client.clone(), sync.room_list_service(), &state);
+        let mut views =
+            sync_views::Views::start(client.clone(), sync.room_list_service(), self.media.clone(), &state);
         let signed_out = loop {
             state.verify = verifier.state();
             self.publish(state.clone());
             tokio::select! {
                 wake = verifier.wake() => verifier.apply(wake).await,
                 update = views.next() => views.apply(update, &mut state).await,
+                Some(request) = self.media_rx.recv() => match request {
+                    media::Request::Fetch(mxc_url) => self.media.fetch(&client, mxc_url),
+                    media::Request::Landed => (),
+                },
                 action = self.rx.recv() => match action {
                     Some(Action::SignOut) => break true,
                     None => break false,
@@ -273,6 +287,7 @@ impl Actor {
         };
         drop(views);
         drop(verifier);
+        self.media.clear();
         // An idle sync can sit in a 30 s long-poll; dropping the service ends it anyway.
         let _ = timeout(Duration::from_secs(3), sync.stop()).await;
         drop(sync);

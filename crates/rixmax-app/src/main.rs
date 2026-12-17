@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 mod gif_picker;
+mod media;
+mod popout;
 mod signin;
 
 use gif_picker::GifPicker;
 use rixmax_sdk::{
-    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, MessageKind, Snapshot, VerifyState,
+    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
     gif::parse_gif_command,
 };
 use rune::tok::{self, Theme, radius, type_};
@@ -34,6 +36,8 @@ struct AppState {
     error: Option<String>,
     /// Lets background work reach the UI; `None` with fake data.
     handle: Option<AppHandle<AppState>>,
+    images: media::Images,
+    popouts: Vec<popout::Popout>,
 }
 
 impl Default for AppState {
@@ -59,6 +63,8 @@ impl AppState {
             gifs: GifPicker::Closed,
             error: None,
             handle: None,
+            images: media::Images::default(),
+            popouts: Vec::new(),
         }
     }
 
@@ -102,7 +108,7 @@ impl AppState {
     }
 
     fn react(&mut self, event_id: String, key: &str) {
-        let Some(room_id) = self.snap.active_room.clone() else {
+        let Some(room_id) = self.snap.messages.iter().find(|m| m.id == event_id).map(|m| m.room_id.clone()) else {
             return;
         };
         self.dispatch(Action::ToggleReaction { room_id, event_id, key: key.into() });
@@ -579,9 +585,9 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
                 .gap(8.0)
                 .center_y()
                 .child(text(m.sender.clone()).font(type_::LABEL).color(t.text))
-                .child(text(m.time.clone()).font(type_::LABEL).color(t.text_secondary)),
+                .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary)),
         )
-        .child(message_body(m, t, dark));
+        .child(media::body(s, m, t, dark));
     if debug {
         let id = m.id.clone();
         card = card
@@ -645,32 +651,6 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Theme, dark: bool)
         );
     }
     card
-}
-
-fn message_body(m: &Message, t: Theme, dark: bool) -> El {
-    let MessageKind::Image { mime, width, height, .. } = &m.kind else {
-        return text(m.body.clone()).font(type_::BODY).color(t.text).wrap();
-    };
-    let badge = if mime.as_deref() == Some("image/gif") { "GIF" } else { "Image" };
-    let mut r = row()
-        .gap(8.0)
-        .center_y()
-        .padding(8.0)
-        .radius(radius::SM)
-        .fill(t.control_off)
-        .w_fit()
-        .child(
-            el().px(6.0)
-                .py(2.0)
-                .radius(radius::SM)
-                .fill(tok::accent(0, dark))
-                .child(text(badge).font(type_::LABEL).color(Color::WHITE)),
-        )
-        .child(text(m.body.clone()).font(type_::BODY).color(t.text).shrink().truncate());
-    if let (Some(w), Some(h)) = (width, height) {
-        r = r.child(text(format!("{w}×{h}")).font(type_::LABEL).color(t.text_secondary));
-    }
-    r
 }
 
 fn timeline_pane(s: &AppState, t: Theme, dark: bool) -> El {
@@ -741,14 +721,23 @@ fn room_header(s: &AppState, title: String, t: Theme, dark: bool) -> El {
         header = header.child(text("Encrypted").font(type_::LABEL).color(t.text_secondary));
     }
     header = header.child(spacer());
-    if room.is_some() {
-        header = header.child(
-            field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t, dark)
-                .w(200.0)
-                .h(28.0)
-                .on_edit(|s: &mut AppState| &mut s.invite)
-                .on_submit(|s: &mut AppState, _| s.invite()),
-        );
+    if let Some(room) = room {
+        let room_id = room.id.clone();
+        header = header
+            .child(
+                field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t, dark)
+                    .w(200.0)
+                    .h(28.0)
+                    .on_edit(|s: &mut AppState| &mut s.invite)
+                    .on_submit(|s: &mut AppState, _| s.invite()),
+            )
+            .child(
+                pill_btn("popout-room", "Pop out", false, t, dark)
+                    .help("Open this room in its own window")
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                        s.pop_out(popout::Target::Room(room_id.clone()), tx)
+                    }),
+            );
     }
     header
 }
@@ -772,7 +761,20 @@ fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
                 .px(14.0)
                 .center_y()
                 .justify_between()
+                .gap(6.0)
                 .child(text("Thread").font(type_::TITLE).color(t.text))
+                .child(spacer())
+                .child(
+                    pill_btn("popout-thread", "Pop out", false, t, dark)
+                        .help("Open this thread in its own window")
+                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
+                            let (Some(room_id), Some(root)) = (s.snap.active_room.clone(), s.snap.active_thread.clone())
+                            else {
+                                return;
+                            };
+                            s.pop_out(popout::Target::Thread { room_id, root }, tx);
+                        }),
+                )
                 .child(
                     pill_btn("close-thread", "Close", false, t, dark)
                         .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None))),
@@ -870,6 +872,7 @@ fn spec() -> AppSpec<AppState> {
                 };
             }),
         ],
+        setup: Some(|s, waker| s.images = media::Images::new(waker)),
         ..AppSpec::new("RIXMAX", (1100.0, 720.0), AppState::default, view)
     }
 }
@@ -898,6 +901,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rixmax_sdk::MessageKind;
     use rune::{Env, Runtime};
 
     fn rt() -> Runtime<AppState> {
@@ -999,6 +1003,13 @@ mod tests {
         let sent = rt.state.snap.messages.last().unwrap();
         assert_eq!(sent.body, "cats thumbs up");
         assert!(matches!(&sent.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/gif"));
+    }
+
+    #[test]
+    fn images_show_inline() {
+        let rt = rt();
+        assert!(rt.find("img-m5").is_some());
+        assert!(rt.state.images_decoded("mxc://fake/ship-it"));
     }
 
     #[test]
