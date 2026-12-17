@@ -7,14 +7,17 @@ use crate::gif_picker::Composer;
 use crate::state::AppState;
 use crate::{menus, popout, theme::Colors};
 use rixmat_sdk::Action;
-use rune::tok::type_;
 use rune::{El, KeyEvent, ScrollSpec, Tx, col, hairline, row, spacer, text};
 
 /// The open thread: a 300-point column beside the room, or in the room's place when `beside`
 /// doesn't fit, with a Back button where Close was.
 pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -> El {
-    let mut feed =
-        col().w_full().gap(10.0).padding(14.0).selection_group(true).selection_copy(menus::transcript);
+    let mut feed = col()
+        .w_full()
+        .gap(t.feed_gap())
+        .padding(t.feed_pad() - 2.0)
+        .selection_group(true)
+        .selection_copy(menus::transcript);
     for m in s.snap.thread_messages() {
         feed = feed.child(message_row(s, m, true, None, t));
     }
@@ -33,7 +36,7 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
                 if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() };
             avatar::avatar(s, &m.sender, name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t)
         }))
-        .child(text("Thread").font(type_::TITLE).color(t.text).shrink().truncate())
+        .child(text("Thread").font(t.title()).color(t.text).shrink().truncate())
         .child(spacer())
         .child(
             pill_btn("popout-thread", "Pop out", false, t)

@@ -1,9 +1,10 @@
+use crate::appearance;
+use crate::avatar;
 use crate::state::AppState;
 use crate::theme::Colors;
 use crate::view::widgets::{field, pill_btn};
-use crate::{avatar, theme};
 use rixmat_sdk::{Action, VerifyState};
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Cursor, El, ScrollSpec, col, el, hairline, row, spacer, text};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -17,6 +18,12 @@ impl AppState {
     pub fn open_settings(&mut self) {
         self.close_palette();
         self.settings = Some(Section::Account);
+    }
+
+    pub fn open_appearance(&mut self, dark: bool) {
+        self.close_palette();
+        self.settings = Some(Section::Appearance);
+        self.sync_appearance(dark);
     }
 
     fn close_settings(&mut self) {
@@ -33,7 +40,7 @@ impl AppState {
     }
 }
 
-fn control(key: &str, label: &str, t: Colors) -> El {
+pub(crate) fn control(key: &str, label: &str, t: Colors) -> El {
     row()
         .key(key.to_owned())
         .label(label.to_owned())
@@ -55,7 +62,7 @@ fn control(key: &str, label: &str, t: Colors) -> El {
 fn choice(key: &str, label: &str, selected: bool, t: Colors) -> El {
     let button = control(key, label, t)
         .a11y_selected(selected)
-        .child(text(label.to_owned()).font(type_::BODY).color(t.text).shrink().truncate());
+        .child(text(label.to_owned()).font(t.body()).color(t.text).shrink().truncate());
     if selected { button.fill(t.accent.alpha(0.18)) } else { button }
 }
 
@@ -75,30 +82,14 @@ fn advanced(s: &AppState, t: Colors) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .child(text(label).font(type_::BODY).color(t.text).w_full().wrap())
-        .child(text(detail).font(type_::LABEL).color(t.text_secondary).w_full().wrap());
+        .child(text(label).font(t.body()).color(t.text).w_full().wrap())
+        .child(text(detail).font(t.label()).color(t.text_secondary).w_full().wrap());
     control("debug-inspector", label, t)
         .role("switch")
         .checked(on)
         .on_press(AppState::toggle_debug)
         .child(copy)
         .child(switch)
-}
-
-fn appearance(s: &AppState, t: Colors) -> El {
-    let mut themes = theme::presets();
-    if !themes.contains(&s.theme) {
-        themes.push(s.theme.clone());
-    }
-    col().w_full().gap(4.0).children(themes.into_iter().enumerate().map(|(i, doc)| {
-        let active = doc == s.theme;
-        let mut button = choice(&format!("theme-{i}"), &doc.name, active, t)
-            .on_press(move |s: &mut AppState| s.set_theme(doc.clone()));
-        if active {
-            button = button.child(spacer()).child(text("Active").font(type_::LABEL).color(t.text));
-        }
-        button
-    }))
 }
 
 fn verification_status(s: &AppState) -> &'static str {
@@ -113,7 +104,7 @@ fn verification_status(s: &AppState) -> &'static str {
 fn verification(s: &AppState, t: Colors) -> Option<El> {
     let body = col().w_full().gap(10.0);
     let actions = || row().w_full().center_y().flex_wrap().gap(8.0);
-    let detail = |message: String| text(message).w_full().wrap_anywhere().font(type_::BODY).color(t.text);
+    let detail = |message: String| text(message).w_full().wrap_anywhere().font(t.body()).color(t.text);
     let cancel = |key, label| {
         pill_btn(key, label, false, t).on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification))
     };
@@ -174,7 +165,7 @@ fn verification(s: &AppState, t: Colors) -> Option<El> {
                     .gap(3.0)
                     .items_center()
                     .child(text(sym.clone()).font(rune::TextStyle::new(22.0, 400.0)).color(t.text))
-                    .child(text(name.clone()).font(type_::LABEL).color(t.text_secondary))
+                    .child(text(name.clone()).font(t.label()).color(t.text_secondary))
             })))
             .child(
                 actions()
@@ -221,7 +212,7 @@ fn account(s: &AppState, t: Colors) -> El {
                         .gap(2.0)
                         .child(
                             text(name.to_owned())
-                                .font(type_::BODY)
+                                .font(t.body())
                                 .color(t.text)
                                 .w_full()
                                 .truncate()
@@ -229,14 +220,14 @@ fn account(s: &AppState, t: Colors) -> El {
                         )
                         .child(
                             text(s.snap.user_id.clone())
-                                .font(type_::LABEL)
+                                .font(t.label())
                                 .color(t.text_secondary)
                                 .w_full()
                                 .truncate(),
                         ),
                 ),
         )
-        .child(text(verification_status(s)).font(type_::LABEL).color(t.text_secondary))
+        .child(text(verification_status(s)).font(t.label()).color(t.text_secondary))
         .children(verification(s, t))
         .child(hairline(t.separator))
         .child(
@@ -245,7 +236,7 @@ fn account(s: &AppState, t: Colors) -> El {
                     .w(90.0)
                     .center()
                     .fill(t.danger.alpha(0.12))
-                    .child(text("Sign out").font(type_::BODY).color(t.danger))
+                    .child(text("Sign out").font(t.body()).color(t.danger))
                     .on_press(|s: &mut AppState| s.dispatch(Action::SignOut)),
             ),
         )
@@ -253,18 +244,25 @@ fn account(s: &AppState, t: Colors) -> El {
 
 pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
     let current = s.settings?;
-    let mut nav =
-        col().w_frac(0.24).min_w(134.0).h_full().fill(t.card).px(10.0).gap(4.0).child(
-            row().h(60.0).center_y().px(10.0).child(text("Settings").font(type_::TITLE).color(t.text)),
-        );
+    let mut nav = col()
+        .w_frac(0.24)
+        .min_w(134.0)
+        .h_full()
+        .fill(t.card)
+        .px(10.0)
+        .gap(4.0)
+        .child(row().h(60.0).center_y().px(10.0).child(text("Settings").font(t.title()).color(t.text)));
     let mut title = "";
     for (section, key, label) in [
         (Section::Account, "settings-account", "Account"),
         (Section::Appearance, "settings-appearance", "Appearance"),
         (Section::Advanced, "settings-advanced", "Advanced"),
     ] {
-        let mut button = choice(key, label, current == section, t)
-            .on_press(move |s: &mut AppState| s.settings = Some(section));
+        let mut button =
+            choice(key, label, current == section, t).on_press(move |s: &mut AppState| match section {
+                Section::Appearance => s.open_appearance(t.prefer_dark),
+                _ => s.settings = Some(section),
+            });
         if current == section {
             title = label;
             button = button.autofocus();
@@ -273,7 +271,7 @@ pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
     }
     let content = match current {
         Section::Advanced => advanced(s, t),
-        Section::Appearance => appearance(s, t),
+        Section::Appearance => appearance::section(s, t),
         Section::Account => account(s, t),
     };
     let header = row()
@@ -281,7 +279,7 @@ pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
         .h(60.0)
         .center_y()
         .px(22.0)
-        .child(text(title).font(type_::TITLE).color(t.text))
+        .child(text(title).font(t.title()).color(t.text))
         .child(spacer())
         .child(pill_btn("settings-close", "Close", false, t).on_press(AppState::close_settings));
     let body = col().h_full().grow(1.0).min_w(0.0).child(header).child(hairline(t.separator)).child(

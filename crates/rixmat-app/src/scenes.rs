@@ -8,7 +8,22 @@ type Scene = (&'static str, fn(&mut AppState));
 
 pub(crate) const SCENES: &[Scene] = &[
     ("settings", AppState::open_settings),
-    ("appearance", |s| s.settings = Some(settings::Section::Appearance)),
+    ("appearance", |s| {
+        if let Ok(doc) = theme::import("background = '#11141a'\nforeground = '#e8ebf2'\naccent = '#ff9e64'") {
+            s.custom_themes.push(doc.clone());
+            s.theme = doc;
+        }
+        s.open_appearance(true);
+    }),
+    ("appearance-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.open_appearance(false);
+    }),
+    ("compact", |s| {
+        s.dispatch(Action::OpenThread(None));
+        s.text_size = 16;
+        s.density = theme::Density::Compact;
+    }),
     ("advanced", |s| s.settings = Some(settings::Section::Advanced)),
     ("palette", |s| {
         s.palette.open = true;

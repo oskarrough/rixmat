@@ -4,7 +4,7 @@
 use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::{Backend, Media, Message, MessageKind};
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Color, El, Image, ImageCache, LocalTime, TextStyle, Waker, col, el, text};
 use rune_kit::{Kit, Markdown, MarkdownStyle, PaletteSeed};
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
@@ -107,12 +107,12 @@ fn inline_image(
         (_, Err(e)) => frame.center().child(alt(&format!("{} · {e}", m.body), t)),
         _ => frame.center().child(alt(&m.body, t)),
     };
-    let caption = text(m.body.clone()).font(type_::LABEL).color(t.text_secondary).truncate().max_w(w);
+    let caption = text(m.body.clone()).font(t.label()).color(t.text_secondary).truncate().max_w(w);
     col().gap(4.0).child(picture).child(caption)
 }
 
 fn alt(label: &str, t: Colors) -> El {
-    text(label.to_owned()).font(type_::LABEL).color(t.text_secondary).truncate().px(10.0)
+    text(label.to_owned()).font(t.label()).color(t.text_secondary).truncate().px(10.0)
 }
 
 /// Scales `(w, h)` down to fit the inline box, never up.
@@ -121,13 +121,15 @@ fn fit((w, h): (f32, f32)) -> (f32, f32) {
     ((w * k).round().max(1.0), (h * k).round().max(1.0))
 }
 
+type StyleKey = ([Color; 3], u8);
+
 /// Markdown in the active theme: rune-kit's kit derived from the same three colours the rest of
 /// the window uses, with the app's tighter body text. Cached for the last colours seen.
 fn markdown(src: &str, t: Colors) -> El {
     thread_local! {
-        static STYLE: RefCell<Option<([Color; 3], Rc<MarkdownStyle>)>> = const { RefCell::new(None) };
+        static STYLE: RefCell<Option<(StyleKey, Rc<MarkdownStyle>)>> = const { RefCell::new(None) };
     }
-    let key = [t.bg, t.text, t.accent];
+    let key: StyleKey = ([t.bg, t.text, t.accent], t.text_size);
     let style = STYLE.with(|cell| {
         let mut cell = cell.borrow_mut();
         match &*cell {
@@ -136,7 +138,7 @@ fn markdown(src: &str, t: Colors) -> El {
                 let kit = Kit::from_palette(PaletteSeed { bg: t.bg, fg: t.text, accent: t.accent });
                 let style = Rc::new(
                     MarkdownStyle::from_kit(&kit)
-                        .body_font(TextStyle { line_height: 18.0, ..type_::BODY })
+                        .body_font(TextStyle { line_height: t.body().line_px() + 2.0, ..t.body() })
                         .text(t.text)
                         .link(t.accent)
                         .paragraph_margin(0.0, 6.0),

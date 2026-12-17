@@ -3,7 +3,6 @@ use super::widgets::pill_btn;
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::{palette, theme::Colors};
-use rune::tok::type_;
 use rune::{Color, El, Tx, el, row, spacer, text};
 
 pub(super) fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
@@ -23,7 +22,7 @@ pub(super) fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
         }
         bar = bar.child(toggle);
     }
-    bar.child(text("RIXMAT").font(type_::TITLE).color(t.text))
+    bar.child(text("RIXMAT").font(t.title()).color(t.text))
         .child(avatar::avatar(
             s,
             &s.snap.user_id,
@@ -38,7 +37,7 @@ pub(super) fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
                 .shrink()
                 .truncate()
                 .help(s.snap.user_id.clone())
-                .font(type_::LABEL)
+                .font(t.label())
                 .color(t.text_secondary),
         )
         .child(spacer())

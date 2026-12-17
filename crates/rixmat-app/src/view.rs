@@ -7,7 +7,7 @@ pub(crate) mod top_bar;
 pub(crate) mod widgets;
 
 use crate::state::AppState;
-use crate::{gif_picker, keys::on_key, menus, palette, reactions, settings, signin, theme};
+use crate::{gif_picker, keys::on_key, menus, palette, reactions, settings, signin};
 use composer::composer_lines;
 use rixmat_sdk::AuthState;
 use rune::{Cx, El, Spring, col, hairline, row};
@@ -58,14 +58,14 @@ impl Columns {
 const UI_MOTION: Spring = Spring::new(0.12, 0.0);
 
 pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let t = theme::resolve(&s.theme, cx.system_dark());
+    let t = s.colors(cx.system_dark());
     if s.snap.auth != AuthState::SignedIn {
         return signin::view(s, t);
     }
 
     let (width, height) = cx.window_size();
     let cols = Columns::fit(s, width);
-    let lines = composer_lines(height);
+    let lines = composer_lines(height, t);
     let mut main = row().w_full().grow(1.0).min_h(0.0);
     if cols.nav {
         main = main.child(space_rail(s, t));

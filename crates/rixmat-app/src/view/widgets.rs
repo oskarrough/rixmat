@@ -2,7 +2,7 @@ use super::composer::COMPOSER_H;
 use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::VerifyState;
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Align, Cursor, El, TextEdit, el, row, text, text_input};
 
 pub(crate) fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
@@ -22,11 +22,11 @@ pub(crate) fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
         .fill(bg)
         .hover_fill(t.hover)
         .press_fill(t.press)
-        .child(text(label.to_owned()).font(type_::LABEL).color(fg))
+        .child(text(label.to_owned()).font(t.label()).color(fg))
 }
 
 pub(crate) fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors) -> El {
-    text_input(edit, type_::BODY)
+    text_input(edit, t.body())
         .key(key.to_owned())
         .label(label.to_owned())
         .single_line()
@@ -52,7 +52,7 @@ pub(super) fn error_bar(s: &AppState, t: Colors) -> Option<El> {
             .gap(10.0)
             .center_y()
             .fill(t.danger.alpha(0.14))
-            .child(text(message.to_owned()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
+            .child(text(message.to_owned()).font(t.label()).color(t.text).grow(1.0).shrink().wrap())
             .child(
                 pill_btn("dismiss-error", "Dismiss", false, t).on_press(|s: &mut AppState| s.dismiss_error()),
             ),
@@ -74,7 +74,7 @@ pub(super) fn verification_notice(s: &AppState, t: Colors) -> Option<El> {
             .fill(t.accent.alpha(0.1))
             .child(
                 text("Unverified device. Encrypted history is locked.")
-                    .font(type_::LABEL)
+                    .font(t.label())
                     .color(t.text)
                     .grow(1.0)
                     .shrink()

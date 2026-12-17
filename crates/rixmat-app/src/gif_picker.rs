@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::gif::{self, GifClient, GifResult, parse_gif_command};
 use rixmat_sdk::{Action, AuthState};
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{
     Align, Color, Cursor, El, Image, Key, KeyEvent, ScrollSpec, Side, SurfaceFit, Tx, col, el, hairline, row,
     spacer, text,
@@ -407,7 +407,7 @@ pub fn popover(s: &AppState, t: Colors) -> Option<El> {
         el().w_full()
             .h(TILE.1 * 2.0 + GAP)
             .center()
-            .child(text(label).font(type_::BODY).color(t.text_secondary).wrap().max_w(width - 40.0))
+            .child(text(label).font(t.body()).color(t.text_secondary).wrap().max_w(width - 40.0))
     };
     let (status, body) = match &p.phase {
         Phase::Closed | Phase::Hint => ("GIFs".to_owned(), note("Type to search GIFs".into())),
@@ -421,7 +421,7 @@ pub fn popover(s: &AppState, t: Colors) -> Option<El> {
             el().w_full()
                 .h(TILE.1 * 2.0 + GAP)
                 .center()
-                .child(text(e.clone()).font(type_::BODY).color(t.danger).wrap().max_w(width - 40.0)),
+                .child(text(e.clone()).font(t.body()).color(t.danger).wrap().max_w(width - 40.0)),
         ),
     };
     let source = match p.source {
@@ -435,14 +435,14 @@ pub fn popover(s: &AppState, t: Colors) -> Option<El> {
         .py(8.0)
         .gap(8.0)
         .center_y()
-        .child(text(status).font(type_::LABEL).color(t.text).shrink().truncate())
+        .child(text(status).font(t.label()).color(t.text).shrink().truncate())
         .child(spacer())
-        .child(text("↑↓ ⇥ choose · ↵ send · esc close").font(type_::LABEL).color(t.text_secondary));
+        .child(text("↑↓ ⇥ choose · ↵ send · esc close").font(t.label()).color(t.text_secondary));
     let footer = row()
         .w_full()
         .px(12.0)
         .py(6.0)
-        .child(text(source).font(type_::LABEL).color(t.text_secondary).shrink().truncate());
+        .child(text(source).font(t.label()).color(t.text_secondary).shrink().truncate());
     Some(
         col()
             .key("gif-picker")
@@ -514,7 +514,7 @@ fn tile(s: &AppState, i: usize, gif: &GifResult, t: Colors) -> El {
         Some(Preview::Loading) => tile,
         _ => tile
             .center()
-            .child(text(gif.title.clone()).font(type_::LABEL).color(t.text_secondary).truncate().px(6.0)),
+            .child(text(gif.title.clone()).font(t.label()).color(t.text_secondary).truncate().px(6.0)),
     };
     // An outline, not a border: the picture paints over the border box.
     if selected { tile.outline(2.0, 2.0, t.accent) } else { tile.hover_fill(t.hover) }

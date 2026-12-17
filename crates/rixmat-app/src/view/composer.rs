@@ -1,18 +1,18 @@
 use crate::theme::Colors;
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{El, TextEdit, auto_grow, col, row, text_input};
 
 pub(crate) const COMPOSER_H: f32 = 36.0;
 
 /// Most lines a composer grows to before it scrolls: eight, or 40% of the window.
-pub(crate) fn composer_lines(window_h: f32) -> usize {
-    ((window_h * 0.4 / type_::BODY.line_px()) as usize).clamp(1, 8)
+pub(crate) fn composer_lines(window_h: f32, t: Colors) -> usize {
+    ((window_h * 0.4 / t.body().line_px()) as usize).clamp(1, 8)
 }
 
 /// A message field: Enter sends, Shift-Enter breaks the line. Attach its handlers, then
 /// hand it to [`composer`].
 pub(crate) fn composer_input(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors) -> El {
-    text_input(edit, type_::BODY)
+    text_input(edit, t.body())
         .key(key.to_owned())
         .label(label.to_owned())
         .placeholder(placeholder, t.text_secondary)
@@ -23,7 +23,7 @@ pub(crate) fn composer_input(edit: &TextEdit, key: &str, label: &str, placeholde
 /// The composer row: `input` grows from one line to `lines`, then scrolls inside, and the
 /// `send` button stays level with its last line.
 pub(crate) fn composer(key: &str, input: El, lines: usize, send: El, t: Colors) -> El {
-    let pad_y = (COMPOSER_H - type_::BODY.line_px()) / 2.0;
+    let pad_y = (COMPOSER_H - t.body().line_px()) / 2.0;
     let frame = col()
         .key(format!("{key}-frame"))
         .grow(1.0)
@@ -51,7 +51,6 @@ mod tests {
     use super::*;
     use crate::state::AppState;
     use crate::test_support::*;
-    use rune::tok::type_;
     use rune::{Key, Mods, Runtime};
 
     fn frame_h(rt: &Runtime<AppState>, key: &str) -> f32 {
@@ -105,7 +104,7 @@ mod tests {
 
         rt.paste("\nmore".repeat(20));
         rt.frame(1.0 / 60.0);
-        let line = type_::BODY.line_px();
+        let line = rt.state.colors(true).body().line_px();
         let capped = frame_h(&rt, "composer");
         assert!(capped > three && capped <= COMPOSER_H + 7.0 * line + 0.5, "caps at 8 lines, is {capped}");
 
@@ -114,7 +113,7 @@ mod tests {
         rt.click("draft-input");
         rt.paste("line\n".repeat(20));
         rt.frame(1.0 / 60.0);
-        let lines = composer_lines(300.0);
+        let lines = composer_lines(300.0, rt.state.colors(true));
         assert!(lines < 8);
         assert!(frame_h(&rt, "composer") <= COMPOSER_H + (lines - 1) as f32 * line + 0.5);
 

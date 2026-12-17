@@ -2,7 +2,6 @@ use super::widgets::{field, pill_btn};
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::{popout, theme::Colors};
-use rune::tok::type_;
 use rune::{El, Tx, row, spacer, text};
 
 pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
@@ -19,11 +18,11 @@ pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
             t,
         ));
     }
-    let left = left.child(text(title).font(type_::TITLE).color(t.text).shrink().truncate());
+    let left = left.child(text(title).font(t.title()).color(t.text).shrink().truncate());
     let mut header = row().key("room-header").w_full().h(46.0).px(16.0).gap(8.0).center_y().child(left);
     // An open invite field needs the room more than the label does.
     if room.is_some_and(|r| r.encrypted) && !s.inviting {
-        header = header.child(text("Encrypted").font(type_::LABEL).color(t.text_secondary));
+        header = header.child(text("Encrypted").font(t.label()).color(t.text_secondary));
     }
     header = header.child(spacer());
     if let Some(room) = room {

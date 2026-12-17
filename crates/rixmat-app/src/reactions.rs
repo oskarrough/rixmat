@@ -10,7 +10,7 @@ use crate::state::AppState;
 use crate::{popout, theme::Colors};
 use emoji::EMOJI;
 use rixmat_sdk::{Action, Message, Reaction};
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Cursor, El, HasPopup, Icon, TextStyle, Tx, el, icon, row, text};
 use rune_kit::glyphs;
 
@@ -70,7 +70,7 @@ fn chip(m: &Message, r: &Reaction, t: Colors) -> El {
         .hover_border(t.accent)
         .on_press(move |s: &mut AppState| s.react(id.clone(), &key))
         .child(text(r.key.clone()).font(TextStyle::new(14.0, 400.0)).color(t.text).max_w(80.0).truncate())
-        .child(text(r.count.to_string()).font(type_::LABEL).color(fg))
+        .child(text(r.count.to_string()).font(t.label()).color(fg))
 }
 
 fn thread_button(m: &Message, popout: bool, replies: usize, t: Colors) -> El {
@@ -88,7 +88,7 @@ fn thread_button(m: &Message, popout: bool, replies: usize, t: Colors) -> El {
             .gap(4.0)
             .px(4.0)
             .child(icon(&THREAD, 15.0).color(t.accent))
-            .child(text(label).font(type_::LABEL).color(t.accent))
+            .child(text(label).font(t.label()).color(t.accent))
     };
     btn.on_press(move |s: &mut AppState, tx: &mut Tx| reply_in_thread(s, &room_id, &id, popout, tx))
 }

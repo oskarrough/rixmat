@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::theme::{self, Colors, ThemeDoc};
 use crate::view::widgets::field;
 use rixmat_sdk::{Action, Snapshot};
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
 
 const PER_GROUP: usize = 5;
@@ -45,7 +45,7 @@ pub enum Cmd {
     Space(String),
     ToggleDebug,
     Theme(String),
-    UseTheme(ThemeDoc),
+    UseTheme(Box<ThemeDoc>),
     CopyTheme,
     Settings,
     SignOut,
@@ -184,7 +184,7 @@ pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
 pub fn results(snap: &Snapshot, active_theme: &ThemeDoc, query: &str) -> Vec<Item> {
     if let Some(doc) = pasted_theme(query) {
         let label = format!("Use theme “{}”", doc.name);
-        return vec![item(Group::Actions, label, "Pasted", Cmd::UseTheme(doc))];
+        return vec![item(Group::Actions, label, "Pasted", Cmd::UseTheme(Box::new(doc)))];
     }
     let (scope, needle) = split_scope(query);
     let mut scored: Vec<(i32, Item)> = candidates(snap, active_theme)
@@ -263,7 +263,7 @@ impl AppState {
                     self.set_theme(t);
                 }
             }
-            Cmd::UseTheme(doc) => self.set_theme(doc),
+            Cmd::UseTheme(doc) => self.set_theme(*doc),
             Cmd::CopyTheme => tx.copy(self.theme.to_json()),
             Cmd::Settings => self.open_settings(),
             Cmd::SignOut => self.dispatch(Action::SignOut),
@@ -322,7 +322,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
             last_group = Some(it.group);
             list = list.child(
                 text(it.group.title())
-                    .font(type_::SECTION)
+                    .font(c.section())
                     .color(c.text_secondary)
                     .px(10.0)
                     .pt(if i == 0 { 4.0 } else { 10.0 })
@@ -346,13 +346,13 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
                 .fill(if on { c.accent.alpha(0.2) } else { Color::TRANSPARENT })
                 .hover_fill(c.hover)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.run_palette(i, tx))
-                .child(text(it.label.clone()).font(type_::BODY).color(c.text).shrink().truncate())
+                .child(text(it.label.clone()).font(c.body()).color(c.text).shrink().truncate())
                 .child(spacer())
-                .child(text(it.hint.clone()).font(type_::LABEL).color(c.text_secondary).shrink().truncate()),
+                .child(text(it.hint.clone()).font(c.label()).color(c.text_secondary).shrink().truncate()),
         );
     }
     if results.is_empty() {
-        list = list.child(text("No matches").font(type_::BODY).color(c.text_secondary).px(10.0).py(8.0));
+        list = list.child(text("No matches").font(c.body()).color(c.text_secondary).px(10.0).py(8.0));
     }
 
     let input = field(
@@ -374,7 +374,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
 
     let footer = row().w_full().px(14.0).py(8.0).gap(14.0).children(
         ["# rooms", "@ people", "! actions", "↑↓ move", "↵ run", "esc close"]
-            .map(|hint| text(hint).font(type_::LABEL).color(c.text_secondary)),
+            .map(|hint| text(hint).font(c.label()).color(c.text_secondary)),
     );
 
     let card = col()

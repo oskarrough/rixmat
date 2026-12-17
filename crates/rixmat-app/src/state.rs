@@ -1,5 +1,6 @@
+use crate::appearance;
 use crate::gif_picker::{Composer, GifPicker};
-use crate::theme::ThemeDoc;
+use crate::theme::{self, Density, ThemeDoc};
 use crate::{media, notify, palette, popout, prefs, reactions, settings, signin};
 use rixmat_sdk::{Action, AuthState, Backend, FakeBackend, Snapshot, gif::parse_gif_command};
 use rune::{AppHandle, TextEdit};
@@ -38,6 +39,11 @@ pub(crate) struct AppState {
     pub(crate) palette: palette::Palette,
     pub(crate) settings: Option<settings::Section>,
     pub(crate) theme: ThemeDoc,
+    /// The custom themes, saved alongside the active one.
+    pub(crate) custom_themes: Vec<ThemeDoc>,
+    pub(crate) text_size: u8,
+    pub(crate) density: Density,
+    pub(crate) appearance: appearance::Form,
     /// Desired setting; the Matrix snapshot can lag a click or arrive after sign-in.
     pub(crate) debug_inspector: bool,
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
@@ -81,6 +87,10 @@ impl AppState {
             palette: palette::Palette::default(),
             settings: None,
             theme: ThemeDoc::default(),
+            custom_themes: Vec::new(),
+            text_size: theme::BASE_TEXT_SIZE,
+            density: Density::Comfortable,
+            appearance: appearance::Form::default(),
             debug_inspector: false,
             prefs_path: None,
             images: media::Images::default(),
@@ -94,7 +104,10 @@ impl AppState {
     pub(crate) fn with_prefs(mut self, path: PathBuf) -> Self {
         match prefs::load(&path) {
             Ok(saved) => {
+                self.custom_themes = saved.custom_themes();
                 self.theme = saved.theme();
+                self.text_size = saved.text_size();
+                self.density = saved.density();
                 self.debug_inspector = saved.features.is_some_and(|f| f.debug_inspector);
                 self.restore_debug();
             }
@@ -104,11 +117,18 @@ impl AppState {
         self
     }
 
-    fn save_prefs(&mut self) {
+    pub(crate) fn save_prefs(&mut self) {
         let Some(path) = &self.prefs_path else {
             return;
         };
-        if let Err(e) = prefs::save(path, &prefs::Prefs::new(&self.theme, self.debug_inspector)) {
+        let prefs = prefs::Prefs::new(
+            &self.theme,
+            &self.custom_themes,
+            self.text_size,
+            self.density,
+            self.debug_inspector,
+        );
+        if let Err(e) = prefs::save(path, &prefs) {
             self.error = Some(e);
         }
     }
@@ -128,8 +148,19 @@ impl AppState {
     }
 
     pub(crate) fn set_theme(&mut self, theme: ThemeDoc) {
+        if theme::preset(&theme.name).is_none() {
+            match self.custom_themes.iter_mut().find(|t| t.name == theme.name) {
+                Some(entry) => *entry = theme.clone(),
+                None => self.custom_themes.push(theme.clone()),
+            }
+        }
         self.theme = theme;
         self.save_prefs();
+    }
+
+    /// The theme plus the text size and density, as the view root paints with.
+    pub(crate) fn colors(&self, dark: bool) -> theme::Colors {
+        theme::resolve_with(&self.theme, dark, self.text_size, self.density)
     }
 
     pub(crate) fn error(&self) -> Option<&str> {

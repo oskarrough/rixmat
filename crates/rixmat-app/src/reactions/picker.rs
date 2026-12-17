@@ -5,7 +5,7 @@ use super::emoji::{EMOJI, Emoji};
 use crate::state::AppState;
 use crate::theme::Colors;
 use crate::view::widgets::field;
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Align, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 
 const COLS: usize = 8;
@@ -108,7 +108,7 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
             el().w_full()
                 .h(CELL * 2.0)
                 .center()
-                .child(text("No matching emoji").font(type_::BODY).color(t.text_secondary)),
+                .child(text("No matching emoji").font(t.body()).color(t.text_secondary)),
         );
     }
     for (r, line) in results.chunks(COLS).enumerate() {

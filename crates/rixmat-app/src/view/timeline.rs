@@ -6,7 +6,7 @@ use crate::gif_picker::Composer;
 use crate::state::AppState;
 use crate::{media, menus, reactions, theme::Colors};
 use rixmat_sdk::Message;
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Color, Cursor, El, KeyEvent, ScrollSpec, Tx, col, el, hairline, row, text};
 
 /// One message: sender and time, body (or an image badge), reactions, thread
@@ -34,25 +34,25 @@ pub(crate) fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Op
                 .key(format!("sender-{}", m.id))
                 .selectable(true)
                 .selection_color(t.accent.alpha(0.3))
-                .font(type_::LABEL)
+                .font(t.label())
                 .color(t.text)
                 .shrink()
                 .truncate()
                 .help(m.sender.clone()),
         );
     if m.sender_ambiguous {
-        header = header
-            .child(text(m.sender.clone()).font(type_::LABEL).color(t.text_secondary).shrink().truncate());
+        header =
+            header.child(text(m.sender.clone()).font(t.label()).color(t.text_secondary).shrink().truncate());
     }
     header = header
-        .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary))
+        .child(text(media::clock(m)).font(t.label()).color(t.text_secondary))
         .children(send_status(m, t));
     let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
     let mut card = col()
         .key(format!("msg-{}", m.id))
         .w_full()
-        .gap(4.0)
-        .py(4.0)
+        .gap(t.message_gap())
+        .py(t.message_py())
         .px(6.0)
         .radius(radius::SM)
         .child(header)
@@ -84,7 +84,7 @@ pub(crate) fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Op
                 .radius(radius::SM)
                 .fill(t.bg)
                 .border(1.0, t.card_border)
-                .child(text(raw).font(type_::LABEL.mono()).color(t.text).wrap().w_full().selectable(true)),
+                .child(text(raw).font(t.label().mono()).color(t.text).wrap().w_full().selectable(true)),
         );
     }
     card
@@ -97,7 +97,7 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
         (None, true) => ("Sending…", t.text_secondary),
         (None, false) => return None,
     };
-    let mut status = text(label).font(type_::LABEL).color(color).key(format!("status-{}", m.id));
+    let mut status = text(label).font(t.label()).color(color).key(format!("status-{}", m.id));
     if let Some(why) = &m.failed {
         status = status.help(why.clone());
     }
@@ -107,8 +107,12 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
 pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
-    let mut feed =
-        col().w_full().gap(10.0).padding(16.0).selection_group(true).selection_copy(menus::transcript);
+    let mut feed = col()
+        .w_full()
+        .gap(t.feed_gap())
+        .padding(t.feed_pad())
+        .selection_group(true)
+        .selection_copy(menus::transcript);
     for m in s.snap.timeline_messages() {
         feed = feed.child(message_row(s, m, false, None, t));
     }
@@ -140,9 +144,8 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             "RSS {rss} MB · {threads} threads · frame p50/p95 {:.1}/{:.1} ms · logs/events.jsonl",
             perf.frames.p50_ms, perf.frames.p95_ms
         );
-        pane = pane.child(
-            text(label).key("perf-strip").font(type_::LABEL).color(t.text_secondary).truncate().px(12.0),
-        );
+        pane = pane
+            .child(text(label).key("perf-strip").font(t.label()).color(t.text_secondary).truncate().px(12.0));
     }
     for bar in [error_bar(s, t), verification_notice(s, t)].into_iter().flatten() {
         pane = pane.child(bar).child(hairline(t.card_border));

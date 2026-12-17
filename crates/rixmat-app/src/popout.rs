@@ -3,12 +3,10 @@
 //! while the main window moves on, and has a composer of its own.
 
 use crate::state::AppState;
-use crate::theme;
 use crate::view::composer::{composer, composer_input, composer_lines};
 use crate::view::timeline::message_row;
 use crate::view::widgets::pill_btn;
 use rixmat_sdk::Action;
-use rune::tok::type_;
 use rune::{
     Cx, El, ScrollSpec, SharedWindowSpec, TextEdit, Tx, WindowHandle, col, hairline, row, spacer, text,
 };
@@ -135,11 +133,12 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
 /// The popout window's view: whichever popout this window's key names.
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let key = cx.window_key().unwrap_or_default().to_owned();
-    window(s, &key, cx.system_dark(), composer_lines(cx.window_size().1))
+    let dark = cx.system_dark();
+    window(s, &key, dark, composer_lines(cx.window_size().1, s.colors(dark)))
 }
 
 pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
-    let t = theme::resolve(&s.theme, dark);
+    let t = s.colors(dark);
     let Some(p) = s.popout(key) else {
         return col().w_full().h_full().fill(t.bg).center().child(text("Closed").color(t.text_secondary));
     };
@@ -149,8 +148,8 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     };
     let feed = col()
         .w_full()
-        .gap(10.0)
-        .padding(14.0)
+        .gap(t.feed_gap())
+        .padding(t.feed_pad() - 2.0)
         .selection_group(true)
         .selection_copy(crate::menus::transcript)
         .children(
@@ -184,7 +183,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
                 .h(42.0)
                 .px(14.0)
                 .center_y()
-                .child(text(s.popout_title(&p.target)).font(type_::TITLE).color(t.text).shrink().truncate())
+                .child(text(s.popout_title(&p.target)).font(t.title()).color(t.text).shrink().truncate())
                 .child(spacer()),
         )
         .child(hairline(t.card_border))
@@ -254,6 +253,49 @@ mod tests {
         assert_eq!(
             rt.state.popouts[1].target,
             Target::Thread { room_id: "r-general".into(), root: "m1".into() }
+        );
+    }
+
+    fn popout_look(compact: bool) -> (f32, f32, rune::Color) {
+        let mut state = AppState::default();
+        let custom =
+            crate::theme::import("background = '#101418'\nforeground = '#e0e6f0'\naccent = '#ff9e64'")
+                .unwrap();
+        state.set_theme(custom);
+        state.density =
+            if compact { crate::theme::Density::Compact } else { crate::theme::Density::Comfortable };
+        state.text_size = 16;
+        let mut rt = Runtime::new(state, either, (480.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("close-thread");
+        rt.click("popout-room");
+        rt.frame(1.0 / 60.0);
+        let elements = rt.elements();
+        let root = elements.iter().find(|e| e.key.as_deref() == Some("popout")).unwrap();
+        let height = elements.iter().find(|e| e.key.as_deref() == Some("msg-m1")).unwrap().rect[3];
+        let body = elements
+            .iter()
+            .find(|e| e.text.as_deref().is_some_and(|t| t.starts_with("Nice")))
+            .and_then(|e| e.text_style.as_ref())
+            .map_or(0.0, |s| s.size);
+        (height, body, root.fill)
+    }
+
+    #[test]
+    fn popout_follows_theme_text_size_and_density() {
+        let (wide, body, bg) = popout_look(false);
+        let (tight, tight_body, tight_bg) = popout_look(true);
+        assert_eq!((body, tight_body), (16.0, 16.0), "popout message text follows text size");
+        assert!(tight < wide, "compact rows are shorter: {tight} vs {wide}");
+        assert_eq!(bg, tight_bg, "both use the custom background");
+        assert_eq!(
+            bg,
+            crate::theme::resolve(
+                &crate::theme::import("background = '#101418'\nforeground = '#e0e6f0'\naccent = '#ff9e64'")
+                    .unwrap(),
+                true
+            )
+            .bg
         );
     }
 

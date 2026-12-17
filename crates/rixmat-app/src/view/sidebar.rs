@@ -4,7 +4,7 @@ use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::{menus, theme::Colors};
 use rixmat_sdk::Action;
-use rune::tok::{radius, type_};
+use rune::tok::radius;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, spacer, text};
 
 pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
@@ -22,7 +22,7 @@ pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
                 .radius(radius::MD)
                 .fill(if all_active { accent } else { t.control_off })
                 .on_press(|s: &mut AppState| s.dispatch(Action::SelectSpace(None)))
-                .child(text("All").font(type_::LABEL).color(if all_active { t.on_accent } else { t.text })),
+                .child(text("All").font(t.label()).color(if all_active { t.on_accent } else { t.text })),
         );
     for space in &s.snap.spaces {
         let id = space.id.clone();
@@ -39,7 +39,7 @@ pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
                 .radius(radius::MD)
                 .fill(if active { accent } else { t.control_off })
                 .on_press(move |s: &mut AppState| s.dispatch(Action::SelectSpace(Some(id.clone()))))
-                .child(text(space.badge.clone()).font(type_::TITLE).color(if active {
+                .child(text(space.badge.clone()).font(t.title()).color(if active {
                     t.on_accent
                 } else {
                     t.text
@@ -51,11 +51,11 @@ pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
 
 pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
     let accent = t.accent;
-    let mut list = col().w_full().gap(4.0);
+    let mut list = col().w_full().gap(t.list_gap());
 
     let show_invites = !s.snap.invites.is_empty();
     if show_invites {
-        list = list.child(text("Invites").font(type_::LABEL).color(t.text_secondary));
+        list = list.child(text("Invites").font(t.label()).color(t.text_secondary));
         for inv in &s.snap.invites {
             let accept_id = inv.room_id.clone();
             let decline_id = inv.room_id.clone();
@@ -68,8 +68,8 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
                     .radius(radius::SM)
                     .fill(t.card)
                     .border(1.0, t.card_border)
-                    .child(text(inv.name.clone()).font(type_::BODY).color(t.text).truncate())
-                    .child(text(inv.inviter.clone()).font(type_::LABEL).color(t.text_secondary).truncate())
+                    .child(text(inv.name.clone()).font(t.body()).color(t.text).truncate())
+                    .child(text(inv.inviter.clone()).font(t.label()).color(t.text_secondary).truncate())
                     .child(
                         row()
                             .gap(6.0)
@@ -87,7 +87,7 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
     let rooms_header = row()
         .w_full()
         .center_y()
-        .child(text("Rooms").font(type_::LABEL).color(t.text_secondary))
+        .child(text("Rooms").font(t.label()).color(t.text_secondary))
         .child(spacer())
         .child(
             pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
@@ -110,7 +110,7 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
             .cursor(Cursor::Pointer)
             .w_full()
             .px(10.0)
-            .py(8.0)
+            .py(t.room_py())
             .gap(8.0)
             .center_y()
             .radius(radius::SM)
@@ -126,7 +126,7 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
                 if room.is_dm { Shape::Person } else { Shape::Room },
                 t,
             ))
-            .child(text(room.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate());
+            .child(text(room.name.clone()).font(t.body()).color(t.text).grow(1.0).truncate());
         r = menus::room(r, &room.id);
         if room.unread > 0 {
             r = r.child(
@@ -134,7 +134,7 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
                     .py(2.0)
                     .radius(9.0)
                     .fill(accent)
-                    .child(text(room.unread.to_string()).font(type_::LABEL).color(t.on_accent)),
+                    .child(text(room.unread.to_string()).font(t.label()).color(t.on_accent)),
             );
         }
         list = list.child(r);
@@ -145,7 +145,7 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
         .w(SIDEBAR_W)
         .h_full()
         .min_h(0.0)
-        .padding(12.0)
+        .padding(t.sidebar_pad())
         .gap(8.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(list)

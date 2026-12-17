@@ -2,18 +2,25 @@
 //! `$XDG_DATA_HOME/rixmat/prefs.json` beside the session, and only for a live app: fake and
 //! headless runs never get a path, so they never read or write it.
 
-use crate::theme::{self, ThemeDoc};
+use crate::theme::{self, Density, ThemeDoc};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Prefs {
-    /// A preset's name, or the custom theme's.
+    /// A preset's name, or the active custom theme's.
     #[serde(default)]
     pub theme_name: Option<String>,
-    /// The full theme, so imported ones survive a restart.
-    #[serde(default)]
+    /// The custom themes, in the order the appearance settings list them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<ThemeDoc>,
+    /// The single custom theme older versions saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<ThemeDoc>,
+    #[serde(default)]
+    pub text_size: Option<u8>,
+    #[serde(default)]
+    pub density: Option<Density>,
     #[serde(default)]
     pub features: Option<Inspection>,
 }
@@ -26,21 +33,56 @@ pub struct Inspection {
 }
 
 impl Prefs {
-    pub fn new(theme: &ThemeDoc, debug_inspector: bool) -> Self {
+    pub fn new(
+        theme: &ThemeDoc,
+        custom: &[ThemeDoc],
+        text_size: u8,
+        density: Density,
+        debug_inspector: bool,
+    ) -> Self {
         Self {
             theme_name: Some(theme.name.clone()),
-            theme: Some(theme.clone()),
+            themes: custom.to_vec(),
+            theme: None,
+            text_size: Some(text_size),
+            density: Some(density),
             features: Some(Inspection { debug_inspector }),
         }
     }
 
-    /// The saved theme: a preset by name (so preset fixes reach old prefs), else the saved
-    /// document if it still validates, else the default.
+    /// The custom themes, including one saved by an older version under `theme`.
+    pub fn custom_themes(&self) -> Vec<ThemeDoc> {
+        let mut list = self.themes.clone();
+        if let Some(old) = &self.theme
+            && old.validate().is_ok()
+            && theme::preset(&old.name).is_none()
+            && !list.iter().any(|t| t.name.eq_ignore_ascii_case(&old.name))
+        {
+            list.push(old.clone());
+        }
+        list
+    }
+
+    /// The saved theme: a preset by name (so preset fixes reach old prefs), else a saved custom
+    /// theme, else the default.
     pub fn theme(&self) -> ThemeDoc {
-        if let Some(t) = self.theme_name.as_deref().and_then(theme::preset) {
-            return t;
+        if let Some(name) = self.theme_name.as_deref() {
+            if let Some(t) = theme::preset(name) {
+                return t;
+            }
+            if let Some(t) = self.custom_themes().into_iter().find(|t| t.name.eq_ignore_ascii_case(name)) {
+                return t;
+            }
         }
         self.theme.clone().filter(|t| t.validate().is_ok()).unwrap_or_default()
+    }
+
+    pub fn text_size(&self) -> u8 {
+        self.text_size.filter(|n| theme::TEXT_SIZES.contains(n)).unwrap_or(theme::BASE_TEXT_SIZE)
+    }
+
+    pub fn density(&self) -> Density {
+        self.density.unwrap_or_default()
     }
 }
 
@@ -86,11 +128,35 @@ mod tests {
 
         let custom =
             theme::import("background = '#101010'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
-        save(&path, &Prefs::new(&custom, true)).unwrap();
+        let other =
+            theme::import("background = '#202020'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
+        let mut custom = custom;
+        custom.name = "Mine".into();
+        let prefs = Prefs::new(&custom, &[custom.clone(), other.clone()], 16, Density::Compact, true);
+        save(&path, &prefs).unwrap();
 
         let back = load(&path).unwrap();
         assert_eq!(back.theme(), custom);
+        assert_eq!(back.custom_themes(), vec![custom, other]);
+        assert_eq!(back.text_size(), 16);
+        assert_eq!(back.density(), Density::Compact);
         assert!(back.features.unwrap().debug_inspector);
+    }
+
+    #[test]
+    fn one_saved_custom_theme_from_older_prefs_still_loads() {
+        let old =
+            theme::import("background = '#101010'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
+        let json = serde_json::to_string(&serde_json::json!({
+            "theme_name": old.name,
+            "theme": old,
+        }))
+        .unwrap();
+        let prefs: Prefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(prefs.theme(), old);
+        assert_eq!(prefs.custom_themes(), vec![old]);
+        assert_eq!(prefs.text_size(), theme::BASE_TEXT_SIZE);
+        assert_eq!(prefs.density(), Density::Comfortable);
     }
 
     #[test]

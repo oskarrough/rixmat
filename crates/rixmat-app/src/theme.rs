@@ -1,17 +1,133 @@
-//! Portable three-colour themes: `{"version":1,"name":"Dusk","dark":{"bg","fg","accent"}}`, with
-//! an optional `"light"` sibling. Everything else the UI paints is derived from those three and
-//! checked for contrast, then handed to the view root as one resolved [`Colors`].
+//! Portable themes: `{"version":1,"name":"Dusk","dark":{"bg","fg","accent"}}`, an optional
+//! `"light"` sibling and optional surface/muted/border/danger overrides. Anything absent is
+//! derived from the three required colours and checked for contrast, then handed to the view
+//! root as one resolved [`Colors`] carrying text size and density too.
 
-use rune::tok::{self, Theme};
+use rune::tok::{self, TextStyle, Theme, type_};
 use rune::{Color, hex};
 use serde::{Deserialize, Serialize};
 
-/// Three hex colours for one appearance.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The base text size, in points; the other choices scale from it.
+pub const BASE_TEXT_SIZE: u8 = 13;
+
+/// The text sizes the appearance settings offer, in points.
+pub const TEXT_SIZES: [u8; 4] = [13, 14, 15, 16];
+
+/// How tightly message rows and the room list sit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+/// One appearance's hex colours. Background, text and accent are required; the rest, when
+/// absent, are derived from them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Variant {
     pub bg: String,
     pub fg: String,
     pub accent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub muted: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub danger: Option<String>,
+}
+
+/// One editable colour slot of a [`Variant`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    Bg,
+    Surface,
+    Text,
+    Muted,
+    Border,
+    Accent,
+    Danger,
+}
+
+pub const SLOTS: [Slot; 7] =
+    [Slot::Bg, Slot::Surface, Slot::Text, Slot::Muted, Slot::Border, Slot::Accent, Slot::Danger];
+
+impl Slot {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Bg => 0,
+            Self::Surface => 1,
+            Self::Text => 2,
+            Self::Muted => 3,
+            Self::Border => 4,
+            Self::Accent => 5,
+            Self::Danger => 6,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Bg => "bg",
+            Self::Surface => "surface",
+            Self::Text => "text",
+            Self::Muted => "muted",
+            Self::Border => "border",
+            Self::Accent => "accent",
+            Self::Danger => "danger",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bg => "Background",
+            Self::Surface => "Surface",
+            Self::Text => "Text",
+            Self::Muted => "Muted text",
+            Self::Border => "Border",
+            Self::Accent => "Accent",
+            Self::Danger => "Danger",
+        }
+    }
+
+    pub fn required(self) -> bool {
+        matches!(self, Self::Bg | Self::Text | Self::Accent)
+    }
+
+    pub fn get(self, v: &Variant) -> Option<&str> {
+        match self {
+            Self::Bg => Some(&v.bg),
+            Self::Surface => v.surface.as_deref(),
+            Self::Text => Some(&v.fg),
+            Self::Muted => v.muted.as_deref(),
+            Self::Border => v.border.as_deref(),
+            Self::Accent => Some(&v.accent),
+            Self::Danger => v.danger.as_deref(),
+        }
+    }
+
+    pub fn set(self, v: &mut Variant, value: String) {
+        match self {
+            Self::Bg => v.bg = value,
+            Self::Surface => v.surface = Some(value),
+            Self::Text => v.fg = value,
+            Self::Muted => v.muted = Some(value),
+            Self::Border => v.border = Some(value),
+            Self::Accent => v.accent = value,
+            Self::Danger => v.danger = Some(value),
+        }
+    }
+
+    pub fn clear(self, v: &mut Variant) {
+        match self {
+            Self::Bg | Self::Text | Self::Accent => {}
+            Self::Surface => v.surface = None,
+            Self::Muted => v.muted = None,
+            Self::Border => v.border = None,
+            Self::Danger => v.danger = None,
+        }
+    }
 }
 
 /// A theme as people share it: a name and at least one of a dark and a light variant.
@@ -26,7 +142,7 @@ pub struct ThemeDoc {
 }
 
 fn variant(bg: &str, fg: &str, accent: &str) -> Option<Variant> {
-    Some(Variant { bg: bg.into(), fg: fg.into(), accent: accent.into() })
+    Some(Variant { bg: bg.into(), fg: fg.into(), accent: accent.into(), ..Variant::default() })
 }
 
 fn doc(name: &str, dark: Option<Variant>, light: Option<Variant>) -> ThemeDoc {
@@ -62,6 +178,17 @@ impl ThemeDoc {
         first.as_ref().or(second.as_ref())
     }
 
+    /// The mutable variant [`Self::pick`] would show, for live edits.
+    pub fn pick_mut(&mut self, prefer_dark: bool) -> Option<&mut Variant> {
+        match (self.dark.as_mut(), self.light.as_mut()) {
+            (Some(d), _) if prefer_dark => Some(d),
+            (_, Some(l)) if !prefer_dark => Some(l),
+            (_, Some(l)) => Some(l),
+            (Some(d), None) => Some(d),
+            (None, None) => None,
+        }
+    }
+
     /// Rejects what the UI couldn't paint: an unknown version, no variant, or a colour that
     /// isn't `#rgb`/`#rrggbb`.
     pub fn validate(&self) -> Result<(), String> {
@@ -75,8 +202,19 @@ impl ThemeDoc {
             return Err("Theme needs a \"dark\" or \"light\" variant".into());
         }
         for v in [&self.dark, &self.light].into_iter().flatten() {
-            for (field, value) in [("bg", &v.bg), ("fg", &v.fg), ("accent", &v.accent)] {
-                if parse_color(value).is_none() {
+            let fields = [
+                ("bg", Some(v.bg.as_str())),
+                ("fg", Some(v.fg.as_str())),
+                ("accent", Some(v.accent.as_str())),
+                ("surface", v.surface.as_deref()),
+                ("muted", v.muted.as_deref()),
+                ("border", v.border.as_deref()),
+                ("danger", v.danger.as_deref()),
+            ];
+            for (field, value) in fields {
+                if let Some(value) = value
+                    && parse_color(value).is_none()
+                {
                     return Err(format!("“{value}” isn't a colour for {field}"));
                 }
             }
@@ -97,7 +235,7 @@ fn parse_color(s: &str) -> Option<Color> {
 }
 
 /// The opaque `#rrggbb` form of a colour string, if it is one.
-fn normalize(s: &str) -> Option<String> {
+pub fn normalize(s: &str) -> Option<String> {
     parse_color(s).map(|c| c.hex()[..7].to_owned())
 }
 
@@ -172,13 +310,19 @@ fn from_zed_value(value: &serde_json::Value) -> Result<ThemeDoc, String> {
         let accent = pick(&["text.accent", "icon.accent", "border.focused"])
             .or_else(|| style.get("players")?.get(0)?.get("cursor")?.as_str().map(str::to_owned))
             .ok_or("Zed theme has no accent")?;
+        let extras = Extras {
+            surface: pick(&["surface.background", "elevated_surface.background"]),
+            muted: pick(&["text.muted"]),
+            border: pick(&["border"]),
+            danger: pick(&["error", "text.error"]),
+        };
         let dark = match theme.get("appearance").and_then(|a| a.as_str()) {
             Some("light") => Some(false),
             Some("dark") => Some(true),
             _ => None,
         };
         let name = family.or_else(|| theme.get("name")?.as_str()).unwrap_or("Zed import");
-        let one = three(name, &bg, &fg, &accent, dark)?;
+        let one = one_variant(name, &bg, &fg, &accent, extras, dark)?;
         match &mut out {
             None => out = Some(one),
             Some(doc) => {
@@ -194,10 +338,46 @@ fn from_zed_value(value: &serde_json::Value) -> Result<ThemeDoc, String> {
     out.ok_or_else(|| "Zed theme file has no themes".into())
 }
 
+#[derive(Default)]
+struct Extras {
+    surface: Option<String>,
+    muted: Option<String>,
+    border: Option<String>,
+    danger: Option<String>,
+}
+
+#[derive(Default)]
+struct Overrides {
+    surface: Option<Color>,
+    muted: Option<Color>,
+    border: Option<Color>,
+    danger: Option<Color>,
+}
+
 /// One variant from three colours, put in the dark or light slot (`None` reads it off `bg`).
 fn three(name: &str, bg: &str, fg: &str, accent: &str, dark: Option<bool>) -> Result<ThemeDoc, String> {
+    one_variant(name, bg, fg, accent, Extras::default(), dark)
+}
+
+fn one_variant(
+    name: &str,
+    bg: &str,
+    fg: &str,
+    accent: &str,
+    extras: Extras,
+    dark: Option<bool>,
+) -> Result<ThemeDoc, String> {
     let colour = |s: &str| normalize(s).ok_or_else(|| format!("“{s}” isn't a colour"));
-    let v = Variant { bg: colour(bg)?, fg: colour(fg)?, accent: colour(accent)? };
+    let extra = |s: Option<String>| s.and_then(|s| normalize(&s));
+    let v = Variant {
+        bg: colour(bg)?,
+        fg: colour(fg)?,
+        accent: colour(accent)?,
+        surface: extra(extras.surface),
+        muted: extra(extras.muted),
+        border: extra(extras.border),
+        danger: extra(extras.danger),
+    };
     let dark = dark.unwrap_or_else(|| is_dark(parse_color(&v.bg).unwrap_or(Color::BLACK)));
     Ok(if dark { doc(name, Some(v), None) } else { doc(name, None, Some(v)) })
 }
@@ -214,11 +394,68 @@ pub struct Colors {
     pub on_accent: Color,
     pub danger: Color,
     pub dark: bool,
+    /// The system appearance asked for, which picks between a theme's two variants.
+    pub prefer_dark: bool,
+    pub text_size: u8,
+    pub density: Density,
 }
 
 impl Colors {
     pub fn scrim(self) -> Color {
         Color::BLACK.alpha(if self.dark { 0.45 } else { 0.2 })
+    }
+
+    pub fn compact(self) -> bool {
+        self.density == Density::Compact
+    }
+
+    pub fn body(self) -> TextStyle {
+        self.scaled(type_::BODY)
+    }
+
+    pub fn label(self) -> TextStyle {
+        self.scaled(type_::LABEL)
+    }
+
+    pub fn section(self) -> TextStyle {
+        self.scaled(type_::SECTION)
+    }
+
+    pub fn title(self) -> TextStyle {
+        self.scaled(type_::TITLE)
+    }
+
+    fn scaled(self, style: TextStyle) -> TextStyle {
+        let k = self.text_size as f32 / BASE_TEXT_SIZE as f32;
+        TextStyle { size: style.size * k, ..style }
+    }
+
+    pub fn message_py(self) -> f32 {
+        if self.compact() { 2.0 } else { 4.0 }
+    }
+
+    pub fn message_gap(self) -> f32 {
+        if self.compact() { 2.0 } else { 4.0 }
+    }
+
+    pub fn feed_gap(self) -> f32 {
+        if self.compact() { 6.0 } else { 10.0 }
+    }
+
+    pub fn feed_pad(self) -> f32 {
+        if self.compact() { 10.0 } else { 16.0 }
+    }
+
+    pub fn room_py(self) -> f32 {
+        if self.compact() { 5.0 } else { 8.0 }
+    }
+
+    pub fn list_gap(self) -> f32 {
+        if self.compact() { 2.0 } else { 4.0 }
+    }
+
+    pub fn sidebar_pad(self) -> f32 {
+        if self.compact() { 8.0 } else { 12.0 }
     }
 }
 
@@ -261,39 +498,60 @@ fn shift_l(c: Color, dl: f32) -> Color {
     Color::from_oklab_mapped([(l + dl).clamp(0.0, 1.0), a, b, alpha])
 }
 
-/// The theme's colours for this appearance; Rune's stock theme when it has none to offer.
+/// The theme's colours for this appearance at the default text size and density.
 pub fn resolve(doc: &ThemeDoc, prefer_dark: bool) -> Colors {
-    let parsed = doc
-        .pick(prefer_dark)
-        .and_then(|v| Some((parse_color(&v.bg)?, parse_color(&v.fg)?, parse_color(&v.accent)?)));
-    let Some((bg, fg, accent)) = parsed else {
+    resolve_with(doc, prefer_dark, BASE_TEXT_SIZE, Density::Comfortable)
+}
+
+/// The theme's colours plus the text size and density to paint with; Rune's stock theme when
+/// the document has none to offer.
+pub fn resolve_with(doc: &ThemeDoc, prefer_dark: bool, text_size: u8, density: Density) -> Colors {
+    let text_size = if TEXT_SIZES.contains(&text_size) { text_size } else { BASE_TEXT_SIZE };
+    let parsed = doc.pick(prefer_dark).and_then(|v| {
+        let extras = Overrides {
+            surface: v.surface.as_deref().and_then(parse_color),
+            muted: v.muted.as_deref().and_then(parse_color),
+            border: v.border.as_deref().and_then(parse_color),
+            danger: v.danger.as_deref().and_then(parse_color),
+        };
+        Some((parse_color(&v.bg)?, parse_color(&v.fg)?, parse_color(&v.accent)?, extras))
+    });
+    let Some((bg, fg, accent, extras)) = parsed else {
         return Colors {
             base: tok::theme(prefer_dark),
             accent: tok::accent(0, prefer_dark),
             on_accent: Color::WHITE,
             danger: danger(prefer_dark),
             dark: prefer_dark,
+            prefer_dark,
+            text_size,
+            density,
         };
     };
-    derive(bg, fg, accent)
+    let mut colors = derive(bg, fg, accent, extras, text_size, density);
+    colors.prefer_dark = prefer_dark;
+    colors
 }
 
 fn danger(dark: bool) -> Color {
     if dark { rune::oklch(0.74, 0.14, 25.0) } else { rune::oklch(0.52, 0.18, 25.0) }
 }
 
-fn derive(bg: Color, fg: Color, accent: Color) -> Colors {
+fn derive(bg: Color, fg: Color, accent: Color, extras: Overrides, text_size: u8, density: Density) -> Colors {
     let dark = is_dark(bg);
-    let card = if dark {
-        shift_l(bg, 0.035)
-    } else if bg.to_oklab()[0] > 0.975 {
-        shift_l(bg, -0.025)
-    } else {
-        shift_l(bg, 0.03)
-    };
+    let card = extras.surface.unwrap_or_else(|| {
+        if dark {
+            shift_l(bg, 0.035)
+        } else if bg.to_oklab()[0] > 0.975 {
+            shift_l(bg, -0.025)
+        } else {
+            shift_l(bg, 0.03)
+        }
+    });
     // Text has to read on both the page and the cards on it.
     let text = readable(readable(fg, bg, 7.0), card, 4.5);
-    let muted = readable(readable(mix_ok(text, bg, 0.38), bg, 4.5), card, 4.5);
+    let muted_input = extras.muted.unwrap_or_else(|| mix_ok(text, bg, 0.38));
+    let muted = readable(readable(muted_input, bg, 4.5), card, 4.5);
     let accent = readable(accent, bg, 3.0);
     let on_accent = if contrast(Color::WHITE, accent) >= contrast(Color::BLACK, accent) {
         Color::WHITE
@@ -306,7 +564,7 @@ fn derive(bg: Color, fg: Color, accent: Color) -> Colors {
         base: Theme {
             bg,
             card,
-            card_border: over(0.07, 0.12),
+            card_border: extras.border.map(|c| c.alpha(1.0)).unwrap_or_else(|| over(0.07, 0.12)),
             text,
             text_secondary: muted,
             separator: over(0.07, 0.13),
@@ -318,8 +576,11 @@ fn derive(bg: Color, fg: Color, accent: Color) -> Colors {
         },
         accent,
         on_accent,
-        danger: readable(danger(dark), bg, 4.5),
+        danger: readable(extras.danger.unwrap_or_else(|| danger(dark)), bg, 4.5),
         dark,
+        prefer_dark: dark,
+        text_size,
+        density,
     }
 }
 
@@ -344,11 +605,25 @@ mod tests {
 
     #[test]
     fn unreadable_input_gets_fixed() {
-        let c = derive(Color::srgb(0x202020), Color::srgb(0x303030), Color::srgb(0x222222));
+        let c = derive(
+            Color::srgb(0x202020),
+            Color::srgb(0x303030),
+            Color::srgb(0x222222),
+            Overrides::default(),
+            BASE_TEXT_SIZE,
+            Density::Comfortable,
+        );
         assert!(c.dark);
         assert!(contrast(c.text, c.bg) >= 7.0);
         assert!(contrast(c.accent, c.bg) >= 3.0);
-        let light = derive(Color::srgb(0xffffff), Color::srgb(0xeeeeee), Color::srgb(0xffff00));
+        let light = derive(
+            Color::srgb(0xffffff),
+            Color::srgb(0xeeeeee),
+            Color::srgb(0xffff00),
+            Overrides::default(),
+            BASE_TEXT_SIZE,
+            Density::Comfortable,
+        );
         assert!(!light.dark && contrast(light.text, light.bg) >= 7.0);
     }
 
@@ -365,6 +640,10 @@ mod tests {
         assert!(import(r#"{"version":1,"name":"x"}"#).is_err());
         assert!(
             import(r##"{"version":1,"name":"x","dark":{"bg":"nope","fg":"#fff","accent":"#f00"}}"##).is_err()
+        );
+        assert!(
+            import(r##"{"version":1,"name":"x","dark":{"bg":"#000","fg":"#fff","accent":"#f00","muted":"nope"}}"##)
+                .is_err()
         );
     }
 

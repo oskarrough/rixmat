@@ -4,7 +4,6 @@ use crate::state::AppState;
 use crate::theme::Colors;
 use crate::view::widgets::{field, pill_btn};
 use rixmat_sdk::{Action, AuthState};
-use rune::tok::type_;
 use rune::{El, TextEdit, Tx, col, row, spacer, text};
 
 const CARD_W: f32 = 380.0;
@@ -45,8 +44,8 @@ fn primary(key: &str, label: &str, t: Colors) -> El {
 
 fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> El {
     let f = &s.signin;
-    let mut card = col().gap(12.0).child(text("Sign in to Matrix").font(type_::TITLE).color(t.text)).child(
-        col().gap(6.0).child(text("Homeserver").font(type_::LABEL).color(t.text_secondary)).child(
+    let mut card = col().gap(12.0).child(text("Sign in to Matrix").font(t.title()).color(t.text)).child(
+        col().gap(6.0).child(text("Homeserver").font(t.label()).color(t.text_secondary)).child(
             field(&f.homeserver, "homeserver-input", "Homeserver", "matrix.org".into(), t)
                 .w_full()
                 .on_edit(|s: &mut AppState| &mut s.signin.homeserver),
@@ -55,12 +54,11 @@ fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> E
 
     if let Some(notice) = notice {
         card = card.child(
-            text(notice.to_owned()).key("signin-notice").font(type_::LABEL).color(t.text_secondary).wrap(),
+            text(notice.to_owned()).key("signin-notice").font(t.label()).color(t.text_secondary).wrap(),
         );
     }
     if let Some(error) = error {
-        card =
-            card.child(text(error.to_owned()).key("signin-error").font(type_::LABEL).color(t.danger).wrap());
+        card = card.child(text(error.to_owned()).key("signin-error").font(t.label()).color(t.danger).wrap());
     }
 
     if f.use_password {
@@ -99,14 +97,12 @@ fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> E
 fn waiting(auth_url: &str, t: Colors) -> El {
     col()
         .gap(12.0)
-        .child(text("Finish sign-in in your browser").font(type_::TITLE).color(t.text))
-        .child(
-            text("If no browser opened, copy this link into one:").font(type_::LABEL).color(t.text_secondary),
-        )
+        .child(text("Finish sign-in in your browser").font(t.title()).color(t.text))
+        .child(text("If no browser opened, copy this link into one:").font(t.label()).color(t.text_secondary))
         .child(
             text(auth_url.to_owned())
                 .key("auth-url")
-                .font(type_::LABEL)
+                .font(t.label())
                 .color(t.text)
                 .selectable(true)
                 .wrap_anywhere()
@@ -130,7 +126,7 @@ fn waiting(auth_url: &str, t: Colors) -> El {
 
 pub fn view(s: &AppState, t: Colors) -> El {
     let body = match &s.snap.auth {
-        AuthState::Restoring => text("Restoring session...").font(type_::BODY).color(t.text_secondary),
+        AuthState::Restoring => text("Restoring session...").font(t.body()).color(t.text_secondary),
         AuthState::SigningIn { auth_url } => waiting(auth_url, t),
         AuthState::Failed(error) => form(s, None, Some(error), t),
         AuthState::Notice(notice) => form(s, Some(notice), None, t),
