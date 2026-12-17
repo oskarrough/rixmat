@@ -206,6 +206,13 @@ fn two_users_talk_in_an_encrypted_room() {
         s.room_messages(&room_id).iter().any(|m| m.body == "still there?")
     });
 
+    // Without a popout supplying messages, the first snapshot back must stand on its own.
+    bob.act(Action::Pin { room_id: room_id.clone(), thread_root: None, pinned: false });
+    bob.until("popout closed", |s| s.room_messages(&room_id).is_empty());
+    bob.act(Action::SelectRoom(room_id.clone()));
+    let first = bob.until("back in room", |s| s.active_room.as_ref() == Some(&room_id));
+    assert!(first.room_messages(&room_id).iter().any(|m| m.body == "still there?"));
+
     bob.sign_out();
     alice.sign_out();
 }

@@ -169,8 +169,8 @@ impl Views {
         }
     }
 
-    fn publisher<T: Default>(&self) -> (Publisher<T>, watch::Receiver<T>) {
-        let (tx, latest) = watch::channel(T::default());
+    fn publisher<T>(&self, initial: T) -> (Publisher<T>, watch::Receiver<T>) {
+        let (tx, latest) = watch::channel(initial);
         (Publisher { tx, changed: self.changed.clone() }, latest)
     }
 
@@ -227,6 +227,7 @@ impl Views {
                     match self.live(&key.0, key.1.clone(), state.features.threads).await {
                         Ok(live) => {
                             self.pinned.insert(key, live);
+                            self.merge(state);
                         }
                         Err(e) => state.last_error = Some(format!("Cannot open popout: {e:#}")),
                     }
@@ -354,37 +355,38 @@ impl Views {
         let start = std::time::Instant::now();
         state.active_room = Some(room_id.clone());
         state.active_thread = None;
-        self.open_thread(state).await;
+        self.thread = None;
         self.open_timeline(&room_id, state).await;
         rixmat_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
     }
 
     async fn open_timeline(&mut self, room_id: &str, state: &mut Snapshot) {
-        self.timeline = None;
+        self.timeline = match self.live(room_id, None, state.features.threads).await {
+            Ok(live) => Some(live),
+            Err(e) => {
+                state.last_error = Some(format!("Cannot open room: {e:#}"));
+                None
+            }
+        };
         self.merge(state);
-        match self.live(room_id, None, state.features.threads).await {
-            Ok(live) => self.timeline = Some(live),
-            Err(e) => state.last_error = Some(format!("Cannot open room: {e:#}")),
-        }
     }
 
     async fn open_thread(&mut self, state: &mut Snapshot) {
         self.thread = None;
-        self.merge(state);
-        let (Some(room_id), Some(root)) = (state.active_room.clone(), state.active_thread.clone()) else {
-            return;
-        };
-        match self.live(&room_id, Some(root), state.features.threads).await {
-            Ok(live) => self.thread = Some(live),
-            Err(e) => state.last_error = Some(format!("Cannot open thread: {e:#}")),
+        if let (Some(room_id), Some(root)) = (&state.active_room, &state.active_thread) {
+            match self.live(room_id, Some(root.clone()), state.features.threads).await {
+                Ok(live) => self.thread = Some(live),
+                Err(e) => state.last_error = Some(format!("Cannot open thread: {e:#}")),
+            }
         }
+        self.merge(state);
     }
 
     /// Opens `room_id`'s main timeline, or the thread under `root`, and starts following it.
     async fn live(&self, room_id: &str, root: Option<String>, hide_threaded_events: bool) -> Result<Live> {
         let focus = focus(root.as_deref(), hide_threaded_events)?;
         let timeline = build_timeline(&self.client, room_id, focus).await?;
-        let messages = self.timeline_task(timeline.clone(), room_id.to_owned(), root.clone());
+        let messages = self.timeline_task(timeline.clone(), room_id.to_owned(), root.clone()).await;
         Ok(Live { room_id: room_id.to_owned(), root, timeline, messages })
     }
 
@@ -449,7 +451,7 @@ impl Views {
 
     fn rooms_task(&self, invites: bool) -> Feed<RoomList> {
         let service = self.room_list.clone();
-        let (tx, latest) = self.publisher();
+        let (tx, latest) = self.publisher(Default::default());
         let task = Task(vec![tokio::spawn(async move {
             let list = match service.all_rooms().await {
                 Ok(list) => list,
@@ -504,7 +506,7 @@ impl Views {
 
     fn spaces_task(&self) -> Feed<SpaceGraph> {
         let client = self.client.clone();
-        let (tx, latest) = self.publisher();
+        let (tx, latest) = self.publisher(Default::default());
         let task = Task(vec![tokio::spawn(async move {
             let service = SpaceService::new(client.clone()).await;
             let mut changes = client.subscribe_to_all_room_updates();
@@ -550,32 +552,29 @@ impl Views {
         Feed { latest, _task: task }
     }
 
-    fn timeline_task(
+    async fn timeline_task(
         &self,
         timeline: Arc<Timeline>,
         room_id: String,
         root: Option<String>,
     ) -> Feed<Vec<Message>> {
-        let (tx, latest) = self.publisher();
         let mut debug = self.debug.subscribe();
         let me = self.client.user_id().map(ToOwned::to_owned);
         let media = self.media.clone();
         let live = timeline.clone();
         let is_main = root.is_none();
+        let messages = move |items: &Vector<Arc<TimelineItem>>, show_json| {
+            items
+                .iter()
+                .filter_map(|item| project(item, &room_id, root.as_deref(), me.as_deref(), show_json, &media))
+                .collect()
+        };
+        // Publish the room and the SDK's initial items together, without waiting for backfill.
+        let (mut items, stream) = live.subscribe().await;
+        let (tx, latest) = self.publisher(messages(&items, *debug.borrow_and_update()));
         let watch = tokio::spawn(async move {
-            let (mut items, stream) = live.subscribe().await;
             let mut stream = pin!(stream);
             loop {
-                let show_json = *debug.borrow_and_update();
-                let messages = items
-                    .iter()
-                    .filter_map(|item| {
-                        project(item, &room_id, root.as_deref(), me.as_deref(), show_json, &media)
-                    })
-                    .collect();
-                if !tx.publish(messages) {
-                    break;
-                }
                 if is_main {
                     let _ = live.mark_as_read(ReceiptType::Read).await;
                 }
@@ -585,6 +584,9 @@ impl Views {
                         None => break,
                     },
                     changed = debug.changed() => if changed.is_err() { break },
+                }
+                if !tx.publish(messages(&items, *debug.borrow_and_update())) {
+                    break;
                 }
             }
         });
