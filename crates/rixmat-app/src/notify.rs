@@ -1,8 +1,8 @@
-//! System notifications for new messages: a DM or a mention in a room the
-//! person isn't looking at. Clicking one opens that room and raises the window.
+//! System notifications for new messages, following each room's notification mode.
+//! Clicking one opens that room and raises the window.
 
 use crate::state::AppState;
-use rixmat_sdk::{AuthState, Snapshot};
+use rixmat_sdk::{AuthState, NotificationMode, Snapshot};
 use rune::AppHandle;
 use rune_notify::Notification;
 use std::collections::HashMap;
@@ -32,7 +32,12 @@ impl Notifier {
             };
             let watching = focused && snap.active_room.as_deref() == Some(room.id.as_str());
             let mentioned = room.mentions > mentions;
-            if watching || room.unread <= unread || !(room.is_dm || mentioned) {
+            let notify = match room.notification_mode {
+                NotificationMode::All => true,
+                NotificationMode::Mentions => mentioned,
+                NotificationMode::Muted => false,
+            };
+            if watching || room.unread <= unread || !notify {
                 continue;
             }
             let body = room.preview.clone().unwrap_or_else(|| match (mentioned, room.unread) {
@@ -105,6 +110,9 @@ mod tests {
             is_dm,
             mentions,
             preview: (id == "dm").then(|| "hi there".into()),
+            notification_mode: if is_dm { NotificationMode::All } else { NotificationMode::Mentions },
+            favourite: false,
+            low_priority: false,
         }
     }
 
@@ -140,6 +148,28 @@ mod tests {
         n.diff(&snap(vec![room("dm", 0, 0, true)], Some("dm")), true);
         assert!(n.diff(&snap(vec![room("dm", 1, 0, true)], Some("dm")), true).is_empty());
         assert_eq!(n.diff(&snap(vec![room("dm", 2, 0, true)], Some("dm")), false).len(), 1);
+    }
+
+    #[test]
+    fn room_mode_decides_what_notifies() {
+        let mut n = Notifier::default();
+        let mut group = room("group", 0, 0, false);
+        group.notification_mode = NotificationMode::All;
+        let mut muted = room("muted", 0, 0, true);
+        muted.notification_mode = NotificationMode::Muted;
+        let mut mentions = room("mentions", 0, 0, false);
+        mentions.notification_mode = NotificationMode::Mentions;
+        n.diff(&snap(vec![group.clone(), muted.clone(), mentions.clone()], None), true);
+
+        group.unread = 1;
+        muted.unread = 1;
+        muted.mentions = 1;
+        mentions.unread = 3;
+        assert_eq!(n.diff(&snap(vec![group.clone(), muted.clone(), mentions.clone()], None), true).len(), 1);
+
+        mentions.mentions = 1;
+        mentions.unread = 4;
+        assert_eq!(n.diff(&snap(vec![group, muted, mentions], None), true).len(), 1);
     }
 
     #[test]

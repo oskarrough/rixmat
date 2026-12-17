@@ -60,6 +60,15 @@ pub struct Space {
     pub badge: String,
 }
 
+/// How loudly a room may bother the user.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NotificationMode {
+    #[default]
+    All,
+    Mentions,
+    Muted,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     pub id: String,
@@ -74,6 +83,11 @@ pub struct Room {
     pub mentions: u32,
     /// Text of the latest message, when known.
     pub preview: Option<String>,
+    pub notification_mode: NotificationMode,
+    /// Tagged `m.favourite`, so it sits at the top of the room list.
+    pub favourite: bool,
+    /// Tagged `m.lowpriority`, so it sits at the bottom.
+    pub low_priority: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,6 +379,18 @@ pub enum Action {
         room_id: String,
         user_id: String,
     },
+    SetRoomNotification {
+        room_id: String,
+        mode: NotificationMode,
+    },
+    SetRoomFavourite {
+        room_id: String,
+        favourite: bool,
+    },
+    SetRoomLowPriority {
+        room_id: String,
+        low_priority: bool,
+    },
     StartEmojiVerify,
     AcceptVerification,
     CancelVerification,
@@ -424,6 +450,9 @@ impl std::fmt::Debug for Action {
             Self::RenameRoom { .. } => "RenameRoom",
             Self::SetTopic { .. } => "SetTopic",
             Self::InviteUser { .. } => "InviteUser",
+            Self::SetRoomNotification { .. } => "SetRoomNotification",
+            Self::SetRoomFavourite { .. } => "SetRoomFavourite",
+            Self::SetRoomLowPriority { .. } => "SetRoomLowPriority",
             Self::StartEmojiVerify { .. } => "StartEmojiVerify",
             Self::AcceptVerification { .. } => "AcceptVerification",
             Self::CancelVerification { .. } => "CancelVerification",
@@ -492,10 +521,10 @@ impl FakeBackend {
             ],
             active_space: None,
             rooms: vec![
-                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
-                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 1, encrypted: true, is_dm: false, mentions: 1, preview: None },
-                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), avatar_url: Some("mxc://fake/avatar-maya".into()), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
-                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), avatar_url: None, unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None, notification_mode: NotificationMode::Mentions, favourite: false, low_priority: false },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 1, encrypted: true, is_dm: false, mentions: 1, preview: None, notification_mode: NotificationMode::Mentions, favourite: true, low_priority: false },
+                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), avatar_url: Some("mxc://fake/avatar-maya".into()), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()), notification_mode: NotificationMode::All, favourite: false, low_priority: false },
+                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), avatar_url: None, unread: 2, encrypted: false, is_dm: false, mentions: 0, preview: None, notification_mode: NotificationMode::Muted, favourite: false, low_priority: false },
             ],
             invites: vec![Invite {
                 room_id: "r-rune".into(),
@@ -804,6 +833,9 @@ impl Backend for FakeBackend {
                         is_dm: false,
                         mentions: 0,
                         preview: None,
+                        notification_mode: NotificationMode::Mentions,
+                        favourite: false,
+                        low_priority: false,
                     });
                     self.open_room(Some(inv.room_id));
                 }
@@ -882,7 +914,6 @@ impl Backend for FakeBackend {
                 if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
                     room.unread = 0;
                     room.mentions = 0;
-                    room.mentions = 0;
                 }
             }
             Action::ToggleReaction { event_id, key, .. } => {
@@ -958,6 +989,9 @@ impl Backend for FakeBackend {
                     is_dm: false,
                     mentions: 0,
                     preview: None,
+                    notification_mode: NotificationMode::Mentions,
+                    favourite: false,
+                    low_priority: false,
                 });
                 self.open_room(Some(id));
             }
@@ -986,6 +1020,33 @@ impl Backend for FakeBackend {
             }
             Action::SetTopic { room_id, topic } => {
                 self.details.entry(room_id).or_insert_with(rooms::empty_room).topic = topic;
+            }
+            Action::SetRoomNotification { room_id, mode } => {
+                if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
+                    room.notification_mode = mode;
+                } else {
+                    self.state.last_error = Some("Unknown room".into());
+                }
+            }
+            Action::SetRoomFavourite { room_id, favourite } => {
+                if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
+                    room.favourite = favourite;
+                    if favourite {
+                        room.low_priority = false;
+                    }
+                } else {
+                    self.state.last_error = Some("Unknown room".into());
+                }
+            }
+            Action::SetRoomLowPriority { room_id, low_priority } => {
+                if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
+                    room.low_priority = low_priority;
+                    if low_priority {
+                        room.favourite = false;
+                    }
+                } else {
+                    self.state.last_error = Some("Unknown room".into());
+                }
             }
             Action::InviteUser { room_id, user_id } => self.update_member(room_id, user_id, true),
             Action::RemoveMember { room_id, user_id } => self.update_member(room_id, user_id, false),

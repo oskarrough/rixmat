@@ -53,6 +53,11 @@ pub(crate) const SCENES: &[Scene] = &[
         s.theme = theme::preset("Paper Light").unwrap_or_default();
         s.open_members();
     }),
+    ("room-prefs", room_prefs_scene),
+    ("room-prefs-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        room_prefs_scene(s);
+    }),
     ("feed", |s| feed_scene(s, false)),
     ("feed-paper", |s| feed_scene(s, true)),
     ("typing", |s| typing_scene(s, false)),
@@ -138,6 +143,12 @@ fn profile(s: &mut AppState) {
     s.dispatch(Action::OpenThread(None));
     s.profile =
         s.snap.messages.iter().find(|m| m.id == "m8").map(|m| crate::profile::Card::sender(m, false, None));
+}
+
+/// A favourite room with its details and notification controls open, beside the grouped room list.
+fn room_prefs_scene(s: &mut AppState) {
+    s.dispatch(Action::SelectRoom("r-design".into()));
+    s.open_members();
 }
 
 /// The room with two people typing above the composer and read receipts under the messages.

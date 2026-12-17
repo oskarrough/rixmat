@@ -13,7 +13,7 @@ pub(super) fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
     };
     let mut bar = row().key("top-bar").w_full().h(46.0).px(14.0).gap(8.0).center_y().fill(t.card);
     if cols.compact {
-        let unread = !s.nav_open && s.snap.rooms.iter().any(|r| r.unread > 0);
+        let unread = !s.nav_open && s.snap.rooms.iter().any(crate::room_prefs::has_alert);
         let mut toggle = pill_btn("nav-toggle", "Rooms", s.nav_open, t)
             .help(if s.nav_open { "Back to the room" } else { "Show spaces and rooms" })
             .on_press(|s: &mut AppState| s.nav_open = !s.nav_open);

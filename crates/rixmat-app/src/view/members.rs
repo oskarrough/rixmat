@@ -1,6 +1,7 @@
 use super::room_header::invite;
 use super::widgets::{error_bar, field, pill_btn};
 use crate::avatar::{self, Shape};
+use crate::room_prefs;
 use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::{Action, Member, Role};
@@ -55,14 +56,18 @@ pub(super) fn pane(s: &AppState, beside: bool, t: Colors) -> El {
     pane = if beside { pane.w(super::THREAD_W) } else { pane.grow(1.0).shrink().children(error_bar(s, t)) };
     let close = pill_btn("members-close", if beside { "Close" } else { "← Back" }, false, t)
         .on_press(AppState::close_members);
-    let mut head = row().w_full().h(46.0).px(14.0).gap(8.0).center_y();
     let heading =
         if beside { "Room details".to_owned() } else { format!("Members {}", s.snap.details.members.len()) };
     let label = text(heading).font(t.title()).color(t.text);
-    head =
-        if beside { head.child(label).child(spacer()).child(close) } else { head.child(close).child(label) };
+    let mut top = row().w_full().min_h(46.0).center_y().gap(8.0);
+    top = if beside { top.child(label).child(spacer()).child(close) } else { top.child(close).child(label) };
+    let mut head = col().w_full().px(14.0).py(6.0).gap(6.0).child(top);
+    let Some(room) = s.snap.active_room_info() else {
+        pane = pane.child(head).child(hairline(t.card_border));
+        return pane;
+    };
+    head = head.child(room_prefs::panel_controls(room, t));
     pane = pane.child(head).child(hairline(t.card_border));
-    let Some(room) = s.snap.active_room_info() else { return pane };
     let details = &s.snap.details;
     let mut info = col().w_full().gap(6.0).px(14.0).py(10.0).child(detail(
         s,

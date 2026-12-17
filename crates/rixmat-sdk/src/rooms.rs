@@ -1,4 +1,4 @@
-use crate::{FakeBackend, Room, Snapshot};
+use crate::{FakeBackend, NotificationMode, Room, Snapshot};
 use matrix_sdk::ruma::UserId;
 use std::{collections::HashMap, sync::Arc};
 
@@ -169,6 +169,9 @@ impl FakeBackend {
             is_dm: true,
             mentions: 0,
             preview: None,
+            notification_mode: NotificationMode::All,
+            favourite: false,
+            low_priority: false,
         });
         let invited = Member {
             user_id: user_id.into(),

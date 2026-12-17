@@ -1,9 +1,10 @@
 use super::widgets::{field, pill_btn};
 use super::{RAIL_W, SIDEBAR_W, members};
 use crate::avatar::{self, Shape};
+use crate::room_prefs;
 use crate::state::AppState;
 use crate::{menus, theme::Colors, theme::contrast};
-use rixmat_sdk::Action;
+use rixmat_sdk::{Action, Room};
 use rune::tok::radius;
 use rune::{Color, Cursor, El, ScrollSpec, col, el, row, spacer, text};
 
@@ -50,7 +51,6 @@ pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
 }
 
 pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
-    let accent = t.accent;
     let mut list = col().w_full().gap(t.list_gap());
 
     let show_invites = !s.snap.invites.is_empty();
@@ -84,7 +84,16 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
         }
     }
 
+    let visible = s.snap.visible_rooms();
+    let (favourites, rest): (Vec<&Room>, Vec<&Room>) = visible.into_iter().partition(|room| room.favourite);
+    let (low, rooms): (Vec<&Room>, Vec<&Room>) = rest.into_iter().partition(|room| room.low_priority);
+    if !favourites.is_empty() {
+        list =
+            list.child(text("Favourites").key("favourites-heading").font(t.label()).color(t.text_secondary));
+        list = append_rooms(list, s, &favourites, t);
+    }
     let rooms_header = row()
+        .key("rooms-header")
         .w_full()
         .center_y()
         .child(text("Rooms").font(t.label()).color(t.text_secondary))
@@ -96,62 +105,17 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
                 .help(if s.creating { "Cancel" } else { "New room, space or direct message" })
                 .on_press(|s: &mut AppState| s.creating = !s.creating),
         );
-    list = list.child(if show_invites { rooms_header.pt(10.0) } else { rooms_header });
+    let header_top = show_invites || !favourites.is_empty();
+    list = list.child(if header_top { rooms_header.pt(10.0) } else { rooms_header });
     if s.creating {
         list = list.child(create_form(s, t));
     }
-    for room in s.snap.visible_rooms() {
-        let id = room.id.clone();
-        let selected = s.snap.active_room.as_deref() == Some(room.id.as_str());
-        let mut r = row()
-            .key(format!("room-{}", room.id))
-            .role("option")
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .w_full()
-            .px(10.0)
-            .py(t.room_py())
-            .gap(8.0)
-            .center_y()
-            .radius(radius::SM)
-            .fill(if selected { accent.alpha(0.18) } else { Color::TRANSPARENT })
-            .hover_fill(t.hover)
-            .on_press(move |s: &mut AppState| s.open_room(id.clone()))
-            .child(avatar::avatar(
-                s,
-                &room.id,
-                &room.name,
-                room.avatar_url.as_deref(),
-                28.0,
-                if room.is_dm { Shape::Person } else { Shape::Room },
-                t,
-            ))
-            .child(text(room.name.clone()).font(t.body()).color(t.text).grow(1.0).truncate());
-        r = menus::room(r, &room.id);
-        if room.mentions > 0 {
-            // A mention outranks plain unread: the danger fill, and an @ beside the count.
-            let ink = if contrast(t.bg, t.danger) >= contrast(t.text, t.danger) { t.bg } else { t.text };
-            r = r.child(
-                el().key(format!("mentions-{}", room.id))
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(9.0)
-                    .fill(t.danger)
-                    .child(text(format!("@{}", room.mentions)).font(t.label()).color(ink)),
-            );
-        } else if room.unread > 0 {
-            r = r.child(
-                el().px(6.0)
-                    .py(2.0)
-                    .radius(9.0)
-                    .fill(accent)
-                    .child(text(room.unread.to_string()).font(t.label()).color(t.on_accent)),
-            );
-        }
-        list = list.child(r);
-        if s.leave_menu.as_ref() == Some(&room.id) {
-            list = list.child(members::leave_confirm(&room.id, "menu", t));
-        }
+    list = append_rooms(list, s, &rooms, t);
+    if !low.is_empty() {
+        list = list.child(
+            text("Low priority").key("low-priority-heading").font(t.label()).color(t.text_secondary).pt(10.0),
+        );
+        list = append_rooms(list, s, &low, t);
     }
 
     col()
@@ -163,6 +127,88 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
         .gap(8.0)
         .scroll(ScrollSpec { stick_bottom: false })
         .child(list)
+}
+
+fn append_rooms(mut list: El, s: &AppState, rooms: &[&Room], t: Colors) -> El {
+    for room in rooms {
+        list = list.child(room_row(s, room, t));
+        if s.leave_menu.as_ref() == Some(&room.id) {
+            list = list.child(members::leave_confirm(&room.id, "menu", t));
+        }
+    }
+    list
+}
+
+fn room_row(s: &AppState, room: &Room, t: Colors) -> El {
+    let accent = t.accent;
+    let id = room.id.clone();
+    let selected = s.snap.active_room.as_deref() == Some(room.id.as_str());
+    let muted = room.notification_mode == rixmat_sdk::NotificationMode::Muted;
+    let mut r = row()
+        .key(format!("room-{}", room.id))
+        .role("option")
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .w_full()
+        .px(10.0)
+        .py(t.room_py())
+        .gap(8.0)
+        .center_y()
+        .radius(radius::SM)
+        .fill(if selected { accent.alpha(0.18) } else { Color::TRANSPARENT })
+        .hover_fill(t.hover)
+        .on_press(move |s: &mut AppState| s.open_room(id.clone()))
+        .child(avatar::avatar(
+            s,
+            &room.id,
+            &room.name,
+            room.avatar_url.as_deref(),
+            28.0,
+            if room.is_dm { Shape::Person } else { Shape::Room },
+            t,
+        ))
+        .child(
+            text(room.name.clone())
+                .font(t.body())
+                .color(if muted { t.text_secondary } else { t.text })
+                .grow(1.0)
+                .truncate(),
+        );
+    if muted {
+        r = r.child(room_prefs::muted_icon(t).key(format!("room-muted-{}", room.id)));
+    }
+    r = menus::room(r, &room.id);
+    match room_prefs::badge(room) {
+        Some(room_prefs::Badge::Mentions(n)) => {
+            // A mention outranks plain unread: the danger fill, and an @ beside the count.
+            let ink = if contrast(t.bg, t.danger) >= contrast(t.text, t.danger) { t.bg } else { t.text };
+            r = r.child(
+                el().key(format!("mentions-{}", room.id))
+                    .px(6.0)
+                    .py(2.0)
+                    .radius(9.0)
+                    .fill(t.danger)
+                    .child(text(format!("@{n}")).font(t.label()).color(ink)),
+            );
+        }
+        Some(room_prefs::Badge::Unread(n)) => {
+            r = r.child(
+                el().key(format!("room-badge-{}", room.id))
+                    .px(6.0)
+                    .py(2.0)
+                    .radius(9.0)
+                    .fill(accent)
+                    .child(text(n.to_string()).font(t.label()).color(t.on_accent)),
+            );
+        }
+        Some(room_prefs::Badge::Dot) => {
+            r = r.child(
+                el().key(format!("room-dot-{}", room.id)).size(6.0, 6.0).radius(3.0).fill(t.text_secondary),
+            );
+        }
+        None => {}
+    }
+    r
 }
 
 fn create_form(s: &AppState, t: Colors) -> El {
@@ -294,7 +340,10 @@ mod tests {
         let mut rt = app_rt();
         let room = rt.find("room-r-design").unwrap();
         right_click(&mut rt, room);
-        assert_eq!(menu_ids(&rt), ["pop-out", "copy-room-link", "leave-room"]);
+        assert_eq!(
+            menu_ids(&rt),
+            ["room-favourite", "room-low-priority", "pop-out", "copy-room-link", "leave-room"]
+        );
         pick(&mut rt, "copy-room-link");
         assert_eq!(rt.take_copy_request().as_deref(), Some(menus::permalink("r-design", None).as_str()));
     }

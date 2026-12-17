@@ -259,7 +259,8 @@ impl Actor {
             ..Default::default()
         };
         let mut views =
-            sync_views::Views::start(client.clone(), sync.room_list_service(), self.media.clone(), &state);
+            sync_views::Views::start(client.clone(), sync.room_list_service(), self.media.clone(), &state)
+                .await;
         let signed_out = loop {
             state.verify = verifier.state();
             self.publish(state.clone());

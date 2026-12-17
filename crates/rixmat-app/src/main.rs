@@ -18,6 +18,7 @@ mod presence;
 mod profile;
 mod reactions;
 mod reply_edit;
+mod room_prefs;
 mod scenes;
 mod settings;
 mod signin;

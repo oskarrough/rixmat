@@ -9,13 +9,15 @@ mod pins;
 
 use super::media::MediaStore;
 use crate::{
-    Action, Invite, Message, MessageKind, Person, Reaction, ReplyTo, Room, Snapshot, Space, excerpt, mentions,
+    Action, Invite, Message, MessageKind, NotificationMode, Person, Reaction, ReplyTo, Room, Snapshot, Space,
+    excerpt, mentions,
 };
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, RoomMemberships, RoomState,
     attachment::{AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo},
+    notification_settings::{IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode},
     room::edit::EditedContent,
     ruma::{
         EventId, OwnedEventId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
@@ -139,6 +141,8 @@ pub(super) struct Views {
     changed: Arc<Notify>,
     debug: watch::Sender<bool>,
     rooms: Feed<RoomList>,
+    rooms_refresh: Arc<Notify>,
+    settings: NotificationSettings,
     spaces: Feed<SpaceGraph>,
     room_list: Arc<RoomListService>,
     details: HashMap<String, Feed<crate::RoomDetails>>,
@@ -156,7 +160,7 @@ pub(super) struct Views {
 }
 
 impl Views {
-    pub(super) fn start(
+    pub(super) async fn start(
         client: Client,
         room_list: Arc<RoomListService>,
         media: Arc<MediaStore>,
@@ -164,8 +168,19 @@ impl Views {
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let changed = Arc::new(Notify::new());
+        let settings = client.notification_settings().await;
+        let rooms_refresh = Arc::new(Notify::new());
         let mut views = Self {
-            rooms: Self::rooms_task(room_list.clone(), &changed, client.user_id().map(ToOwned::to_owned)),
+            rooms: Self::rooms_task(
+                room_list.clone(),
+                &changed,
+                client.user_id().map(ToOwned::to_owned),
+                settings.clone(),
+                rooms_refresh.clone(),
+                client.clone(),
+            ),
+            rooms_refresh,
+            settings,
             spaces: Self::spaces_task(client.clone(), &changed),
             client,
             tx,
@@ -331,6 +346,35 @@ impl Views {
                 let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
                 Ok(room.invite_user_by_id(&UserId::parse(user_id.trim())?).await?)
             }),
+            Action::SetRoomNotification { room_id, mode } => {
+                let settings = self.settings.clone();
+                let refresh = self.rooms_refresh.clone();
+                self.spawn(async move |client, _| {
+                    let id = RoomId::parse(room_id)?;
+                    client.get_room(&id).context("Unknown room")?;
+                    settings.set_room_notification_mode(&id, sdk_mode(mode)).await?;
+                    refresh.notify_one();
+                    Ok(())
+                });
+            }
+            Action::SetRoomFavourite { room_id, favourite } => {
+                let refresh = self.rooms_refresh.clone();
+                self.spawn(async move |client, _| {
+                    let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
+                    room.set_is_favourite(favourite, None).await?;
+                    refresh.notify_one();
+                    Ok(())
+                });
+            }
+            Action::SetRoomLowPriority { room_id, low_priority } => {
+                let refresh = self.rooms_refresh.clone();
+                self.spawn(async move |client, _| {
+                    let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
+                    room.set_is_low_priority(low_priority, None).await?;
+                    refresh.notify_one();
+                    Ok(())
+                });
+            }
             Action::SendMessage { room_id, body, thread_root } => {
                 let body = body.trim().to_owned();
                 if body.is_empty() {
@@ -622,6 +666,9 @@ impl Views {
         service: Arc<RoomListService>,
         changed: &Arc<Notify>,
         me: Option<OwnedUserId>,
+        settings: NotificationSettings,
+        refresh: Arc<Notify>,
+        client: Client,
     ) -> Feed<RoomList> {
         let (tx, latest) = Self::publisher(changed, Default::default());
         let task = Task(vec![tokio::spawn(async move {
@@ -636,8 +683,26 @@ impl Views {
             ])));
             let mut stream = pin!(stream);
             let mut items = Vector::new();
-            while let Some(diffs) = stream.next().await {
-                diffs.into_iter().for_each(|diff| diff.apply(&mut items));
+            let mut settings_changes = settings.subscribe_to_changes();
+            let mut room_updates = client.subscribe_to_all_room_updates();
+            loop {
+                tokio::select! {
+                    diffs = stream.next() => match diffs {
+                        Some(diffs) => diffs.into_iter().for_each(|diff| diff.apply(&mut items)),
+                        None => break,
+                    },
+                    changed = settings_changes.recv() => {
+                        if matches!(changed, Err(RecvError::Closed)) {
+                            break;
+                        }
+                    }
+                    update = room_updates.recv() => {
+                        if matches!(update, Err(RecvError::Closed)) {
+                            break;
+                        }
+                    }
+                    () = refresh.notified() => {}
+                }
                 let mut rooms = Vec::new();
                 let mut invites = Vec::new();
                 for item in &items {
@@ -655,16 +720,33 @@ impl Views {
                     } else if !room.is_space() {
                         let is_dm = room.is_direct().await.unwrap_or(false);
                         let avatar_url = room_avatar(room, me.as_deref(), is_dm).await;
+                        let encrypted = room.encryption_state().is_encrypted();
+                        let notification_mode =
+                            match settings.get_user_defined_room_notification_mode(room.room_id()).await {
+                                Some(mode) => notification_mode(mode),
+                                None => {
+                                    let default = settings
+                                        .get_default_room_notification_mode(
+                                            IsEncrypted::from(encrypted),
+                                            IsOneToOne::from(room.active_members_count() == 2),
+                                        )
+                                        .await;
+                                    notification_mode(default)
+                                }
+                            };
                         rooms.push(Room {
                             id,
                             space_ids: Vec::new(),
                             name,
                             avatar_url,
                             unread: u32::try_from(room.num_unread_messages()).unwrap_or(u32::MAX),
-                            encrypted: room.encryption_state().is_encrypted(),
+                            encrypted,
                             is_dm,
                             mentions: u32::try_from(room.num_unread_mentions()).unwrap_or(u32::MAX),
                             preview: preview(room).await,
+                            notification_mode,
+                            favourite: room.is_favourite(),
+                            low_priority: room.is_low_priority(),
                         });
                     }
                 }
@@ -1224,6 +1306,22 @@ async fn link_to_space(client: &Client, room_id: &str, space_id: &str) -> Result
 
 fn to_u32(n: UInt) -> Option<u32> {
     u32::try_from(u64::from(n)).ok()
+}
+
+fn notification_mode(mode: RoomNotificationMode) -> NotificationMode {
+    match mode {
+        RoomNotificationMode::AllMessages => NotificationMode::All,
+        RoomNotificationMode::MentionsAndKeywordsOnly => NotificationMode::Mentions,
+        RoomNotificationMode::Mute => NotificationMode::Muted,
+    }
+}
+
+fn sdk_mode(mode: NotificationMode) -> RoomNotificationMode {
+    match mode {
+        NotificationMode::All => RoomNotificationMode::AllMessages,
+        NotificationMode::Mentions => RoomNotificationMode::MentionsAndKeywordsOnly,
+        NotificationMode::Muted => RoomNotificationMode::Mute,
+    }
 }
 
 fn badge(name: &str) -> String {

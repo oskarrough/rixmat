@@ -3,7 +3,7 @@
 //! the window it came from draws it.
 
 use crate::state::AppState;
-use crate::{popout, reactions, reply_edit, theme::Colors};
+use crate::{reactions, reply_edit, theme::Colors};
 use rixmat_sdk::Message;
 use rune::{El, PointerPress, PopupEntry, PopupItem, PopupMenu, PopupMenuRequest, SelectionMenuContext, Tx};
 use rune_kit::{Kit, Menu, PaletteSeed};
@@ -142,21 +142,13 @@ impl MessageMenu {
 
 pub fn room(row: El, room_id: &str) -> El {
     let room_id = room_id.to_owned();
-    row.on_secondary_press(move |_: &mut AppState, at: PointerPress, tx: &mut Tx| {
+    row.on_secondary_press(move |s: &mut AppState, at: PointerPress, tx: &mut Tx| {
         let room_id = room_id.clone();
-        let menu = PopupMenu::new()
-            .item(PopupItem::new("pop-out", "Pop out"))
-            .item(PopupItem::new("copy-room-link", "Copy room link"))
-            .separator()
-            .item(PopupItem::new("leave-room", "Leave room"));
-        tx.popup_menu(menu, at, move |s: &mut AppState, id: Option<&str>, tx: &mut Tx| match id {
-            Some("pop-out") => s.pop_out(popout::Target::Room(room_id), tx),
-            Some("copy-room-link") => tx.copy(permalink(&room_id, None)),
-            Some("leave-room") => {
-                s.leave_menu = Some(room_id);
-                tx.scroll_into_view("menu-leave-yes");
+        let menu = crate::room_prefs::menu(s, &room_id);
+        tx.popup_menu(menu, at, move |s: &mut AppState, id: Option<&str>, tx: &mut Tx| {
+            if let Some(id) = id {
+                crate::room_prefs::act(s, &room_id, id, tx);
             }
-            _ => {}
         });
     })
 }

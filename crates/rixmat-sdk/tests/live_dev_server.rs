@@ -594,3 +594,47 @@ fn the_homeserver_previews_links() {
     assert_eq!(ask("https://invalid.invalid/"), Preview::Unavailable, "a failure is just no card");
     alice.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with user alice"]
+fn notification_mode_favourite_and_low_priority_round_trip() {
+    let mut alice = User::sign_in("alice");
+    let name = format!("prefs-{}", std::process::id());
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: false, space_id: None });
+    let snap = alice.until("room created", |s| s.active_room_info().is_some_and(|r| r.name == name));
+    let room = snap.active_room.unwrap();
+
+    alice.act(Action::SetRoomNotification {
+        room_id: room.clone(),
+        mode: rixmat_sdk::NotificationMode::Muted,
+    });
+    alice.until("muted", |s| {
+        s.rooms.iter().any(|r| r.id == room && r.notification_mode == rixmat_sdk::NotificationMode::Muted)
+    });
+    alice.act(Action::SetRoomNotification {
+        room_id: room.clone(),
+        mode: rixmat_sdk::NotificationMode::Mentions,
+    });
+    alice.until("mentions only", |s| {
+        s.rooms.iter().any(|r| r.id == room && r.notification_mode == rixmat_sdk::NotificationMode::Mentions)
+    });
+    alice.act(Action::SetRoomNotification { room_id: room.clone(), mode: rixmat_sdk::NotificationMode::All });
+    alice.until("all messages", |s| {
+        s.rooms.iter().any(|r| r.id == room && r.notification_mode == rixmat_sdk::NotificationMode::All)
+    });
+
+    alice.act(Action::SetRoomFavourite { room_id: room.clone(), favourite: true });
+    alice.until("favourite", |s| s.rooms.iter().any(|r| r.id == room && r.favourite));
+    alice.act(Action::SetRoomLowPriority { room_id: room.clone(), low_priority: true });
+    alice.until("low priority", |s| s.rooms.iter().any(|r| r.id == room && r.low_priority && !r.favourite));
+    alice.act(Action::SetRoomFavourite { room_id: room.clone(), favourite: true });
+    alice
+        .until("favourite again", |s| s.rooms.iter().any(|r| r.id == room && r.favourite && !r.low_priority));
+    alice.act(Action::SetRoomFavourite { room_id: room.clone(), favourite: false });
+    alice.until("not favourite", |s| s.rooms.iter().any(|r| r.id == room && !r.favourite));
+    alice.act(Action::SetRoomLowPriority { room_id: room.clone(), low_priority: false });
+    alice.until("not low priority", |s| {
+        s.rooms.iter().any(|r| r.id == room && !r.low_priority && !r.favourite)
+    });
+    alice.sign_out();
+}
