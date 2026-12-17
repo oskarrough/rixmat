@@ -42,7 +42,7 @@ fn primary(key: &str, label: &str, t: Colors) -> El {
     pill_btn(key, label, true, t).w_full().h(crate::COMPOSER_H)
 }
 
-fn form(s: &AppState, error: Option<&str>, t: Colors) -> El {
+fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> El {
     let f = &s.signin;
     let mut card = col().gap(12.0).child(text("Sign in to Matrix").font(type_::TITLE).color(t.text)).child(
         col().gap(6.0).child(text("Homeserver").font(type_::LABEL).color(t.text_secondary)).child(
@@ -52,8 +52,14 @@ fn form(s: &AppState, error: Option<&str>, t: Colors) -> El {
         ),
     );
 
+    if let Some(notice) = notice {
+        card = card.child(
+            text(notice.to_owned()).key("signin-notice").font(type_::LABEL).color(t.text_secondary).wrap(),
+        );
+    }
     if let Some(error) = error {
-        card = card.child(text(error.to_owned()).font(type_::LABEL).color(t.danger).wrap());
+        card =
+            card.child(text(error.to_owned()).key("signin-error").font(type_::LABEL).color(t.danger).wrap());
     }
 
     if f.use_password {
@@ -125,8 +131,9 @@ pub fn view(s: &AppState, t: Colors) -> El {
     let body = match &s.snap.auth {
         AuthState::Restoring => text("Restoring session...").font(type_::BODY).color(t.text_secondary),
         AuthState::SigningIn { auth_url } => waiting(auth_url, t),
-        AuthState::Failed(error) => form(s, Some(error), t),
-        AuthState::SignedOut | AuthState::SignedIn => form(s, None, t),
+        AuthState::Failed(error) => form(s, None, Some(error), t),
+        AuthState::Notice(notice) => form(s, Some(notice), None, t),
+        AuthState::SignedOut | AuthState::SignedIn => form(s, None, None, t),
     };
     let card = if matches!(s.snap.auth, AuthState::Restoring) {
         body

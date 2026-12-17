@@ -1020,6 +1020,12 @@ fn spec() -> AppSpec<AppState> {
                 s.snap.auth =
                     AuthState::Failed("Password sign-in failed: Invalid username or password".into());
             }),
+            ("signin-keyring", |s| {
+                s.dispatch(Action::SignOut);
+                s.snap.auth = AuthState::Notice(
+                    "Sessions can't be saved because no system keyring is running. Start GNOME Keyring or KWallet, or set RIXMAT_INSECURE_SESSION_FILE=1 to keep the session in a plain file.".into(),
+                );
+            }),
             ("signing-in", |s| {
                 s.dispatch(Action::SignOut);
                 s.snap.auth = AuthState::SigningIn {
@@ -1372,6 +1378,23 @@ mod tests {
         rt.click("signin-password");
         assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
         assert!(rt.state.signin.password.text.is_empty());
+    }
+
+    #[test]
+    fn sign_in_keyring_notice_is_not_an_error() {
+        let mut rt = rt();
+        sign_out(&mut rt);
+        rt.state.snap.auth = AuthState::Notice("No keyring is running".into());
+        // Direct state edits don't rerun the view; a click does.
+        rt.click("toggle-password");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("signin-notice").is_some());
+        assert!(rt.find("signin-error").is_none());
+        rt.state.snap.auth = AuthState::Failed("Keyring is locked".into());
+        rt.click("toggle-password");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("signin-error").is_some());
+        assert!(rt.find("signin-notice").is_none());
     }
 
     #[test]

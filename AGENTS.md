@@ -17,3 +17,4 @@
 - Anything account-local in `AppState` (drafts, inputs, errors, decoded images, popouts) must be reset in `AppState::forget_account`, which runs on sign-out or account change. Background work that finishes later (GIF downloads, searches) captures its target and request ID up front and drops a stale answer.
 - Markdown styles come from `Kit::from_palette` on the resolved theme in `media::markdown`, so they follow theme changes.
 - In headless Rune tests, assert focus with `Runtime::presented_focus_key()` after a frame; `focused_key()` is only available to Rune’s own test harness.
+- `rixmat-obs` keeps only structured tracing events (`cat`/`op`/`msg` literal labels, `error` redacted); free-form messages and Debug fields are discarded.

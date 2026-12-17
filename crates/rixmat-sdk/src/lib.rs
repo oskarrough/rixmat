@@ -26,6 +26,8 @@ pub enum AuthState {
     Restoring,
     SignedIn,
     Failed(String),
+    /// Something to tell the user before they act, not a failed attempt.
+    Notice(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

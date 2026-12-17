@@ -5,7 +5,8 @@
 
 use anyhow::{Context, Result};
 use std::{
-    fs, io,
+    error::Error as StdError,
+    fmt, fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -94,16 +95,103 @@ impl SecretStore for KeyringStore {
     }
 }
 
+/// Why the system keyring could not be used, for the sign-in card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum KeyringProblem {
+    /// No keyring daemon is running at all.
+    NoDaemon,
+    /// A keyring exists, but is locked or otherwise failing.
+    LockedOrFailed,
+}
+
+impl KeyringProblem {
+    /// The calm, cause-free text the user sees.
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::NoDaemon => concat!(
+                "Sessions can't be saved because no system keyring is running. ",
+                "Start GNOME Keyring or KWallet, or set RIXMAT_INSECURE_SESSION_FILE=1 ",
+                "to keep the session in a plain file."
+            ),
+            Self::LockedOrFailed => concat!(
+                "System keyring unavailable. Start or unlock GNOME Keyring, KWallet or Keychain, ",
+                "or set RIXMAT_INSECURE_SESSION_FILE=1 to keep the session in a plain file."
+            ),
+        }
+    }
+}
+
+/// A keyring failure that survives in an error chain so the UI can map it
+/// without showing the raw platform causes.
+#[derive(Debug)]
+pub(super) struct KeyringUnavailable {
+    problem: KeyringProblem,
+    cause: Box<dyn StdError + Send + Sync>,
+}
+
+impl KeyringUnavailable {
+    pub(super) fn new(problem: KeyringProblem, cause: Box<dyn StdError + Send + Sync>) -> Self {
+        Self { problem, cause }
+    }
+    pub(super) fn problem(&self) -> KeyringProblem {
+        self.problem
+    }
+}
+
+impl fmt::Display for KeyringUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.problem.text())
+    }
+}
+
+impl StdError for KeyringUnavailable {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        Some(self.cause.as_ref())
+    }
+}
+
+/// No daemon means no Secret Service name on the session bus (or no bus at all).
+/// A locked keyring or a failed call keeps the other variant, so it stays an error.
+fn classify(chain: &str) -> KeyringProblem {
+    let lower = chain.to_ascii_lowercase();
+    if [
+        "org.freedesktop.dbus.error.serviceunknown",
+        "org.freedesktop.dbus.error.namehasnoowner",
+        "the name is not activatable",
+        "not provided by any .service files",
+        "no secret service provider or dbus session found",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        KeyringProblem::NoDaemon
+    } else {
+        KeyringProblem::LockedOrFailed
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn cause_chain(error: &dyn StdError) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        text.push_str(": ");
+        text.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    text
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unavailable(e: keyring::Error) -> anyhow::Error {
-    let hint = match e {
-        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => format!(
-            ": start or unlock a keyring (GNOME Keyring, KWallet, Keychain), \
-             or set {INSECURE_FILE_ENV}=1 to keep the session in a plain file"
-        ),
-        _ => String::new(),
+    let chain = cause_chain(&e);
+    let problem = classify(&chain);
+    let msg = match problem {
+        KeyringProblem::NoDaemon => "no system keyring daemon",
+        KeyringProblem::LockedOrFailed => "system keyring unavailable",
     };
-    anyhow::Error::new(e).context(format!("System keyring unavailable{hint}"))
+    tracing::warn!(cat = "matrix", op = "keyring", msg, error = %chain);
+    anyhow::Error::new(KeyringUnavailable::new(problem, Box::new(e)))
 }
 
 /// A private file in the data directory, replaced atomically.
@@ -204,6 +292,24 @@ mod tests {
         assert_eq!(store.get().unwrap().as_deref(), Some("fresh"));
         store.delete().unwrap();
         assert!(store.get().unwrap().is_none());
+    }
+
+    #[test]
+    fn keyring_messages_hide_the_platform_chain() {
+        let wsl = "Platform secure storage failure: zbus error: \
+                   org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable";
+        assert_eq!(classify(wsl), KeyringProblem::NoDaemon);
+        let locked = "Couldn't access platform secure storage: SS Error: object locked";
+        assert_eq!(classify(locked), KeyringProblem::LockedOrFailed);
+        for problem in [KeyringProblem::NoDaemon, KeyringProblem::LockedOrFailed] {
+            let text = problem.text();
+            assert!(!text.to_ascii_lowercase().contains("zbus"));
+            assert!(!text.to_ascii_lowercase().contains("dbus"));
+            assert!(text.contains("RIXMAT_INSECURE_SESSION_FILE=1"));
+        }
+        let notice = KeyringProblem::NoDaemon.text();
+        assert!(notice.contains("no system keyring is running"));
+        assert!(notice.contains("Start GNOME Keyring or KWallet"));
     }
 
     /// The backend calls the keyring from its single-threaded runtime.

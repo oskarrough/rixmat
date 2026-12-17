@@ -114,4 +114,4 @@ cargo run -- --snap snaps/default.png
 cargo run -- --snap snaps/signin.png --scene signin
 ```
 
-Other scenes: `palette`, `paper`, `debug`, `sas`, `minimal`, `signin-password`, `signing-in`. These always use pretend data.
+Other scenes: `palette`, `paper`, `debug`, `sas`, `minimal`, `signin-password`, `signin-keyring`, `signing-in`. These always use pretend data.

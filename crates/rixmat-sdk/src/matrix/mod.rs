@@ -122,9 +122,10 @@ impl Actor {
         }
         let secrets = match keyring_store::open(&dir) {
             Ok(secrets) => secrets,
-            Err(e) => return self.auth(AuthState::Failed(format!("{e:#}"))),
+            Err(e) => return self.auth(auth_failure(&e, true)),
         };
         let mut next = restore(&dir, &secrets).await;
+        let mut starting = true;
         'session: loop {
             let result = match next {
                 Ok(Some(client)) => self.signed_in(&dir, &secrets, client).await,
@@ -133,8 +134,9 @@ impl Actor {
             };
             self.auth(match result {
                 Ok(()) => AuthState::SignedOut,
-                Err(e) => AuthState::Failed(format!("{e:#}")),
+                Err(e) => auth_failure(&e, starting),
             });
+            starting = false;
             let (homeserver, password) = loop {
                 match self.rx.recv().await {
                     None => return,
@@ -317,6 +319,19 @@ fn builder(dir: &Path, key: &str) -> matrix_sdk::ClientBuilder {
         .with_threading_support(ThreadingSupport::Enabled { with_subscriptions: false })
 }
 
+/// A missing keyring daemon on startup is a calm state, not a failed action;
+/// after the user acts, or when a keyring is locked or failing, it stays an error.
+fn auth_failure(error: &anyhow::Error, starting: bool) -> AuthState {
+    let keyring = error.chain().find_map(|cause| cause.downcast_ref::<keyring_store::KeyringUnavailable>());
+    match keyring {
+        Some(k) if starting && k.problem() == keyring_store::KeyringProblem::NoDaemon => {
+            AuthState::Notice(k.to_string())
+        }
+        Some(k) => AuthState::Failed(k.to_string()),
+        None => AuthState::Failed(format!("{error:#}")),
+    }
+}
+
 async fn restore(dir: &Path, secrets: &Secrets) -> Result<Option<Client>> {
     let Some(saved) = Session::load(&**secrets).context("Cannot read saved session")? else {
         return Ok(None);
@@ -341,6 +356,31 @@ mod tests {
         }
         assert!(configure_server(Client::builder(), "http://example.org").is_err());
     }
+    #[test]
+    fn keyring_failures_map_to_short_text() {
+        let make = |problem| {
+            anyhow::Error::new(keyring_store::KeyringUnavailable::new(
+                problem,
+                Box::new(std::io::Error::other("zbus error: ServiceUnknown")),
+            ))
+            .context("Cannot read saved session")
+        };
+        let missing = make(keyring_store::KeyringProblem::NoDaemon);
+        match auth_failure(&missing, true) {
+            AuthState::Notice(text) => {
+                assert!(!text.to_ascii_lowercase().contains("zbus"));
+                assert!(!text.to_ascii_lowercase().contains("dbus"));
+                assert!(text.contains("no system keyring is running"));
+            }
+            other => panic!("expected notice, got {other:?}"),
+        }
+        assert!(matches!(auth_failure(&missing, false), AuthState::Failed(text) if !text.contains("zbus")));
+        let locked = make(keyring_store::KeyringProblem::LockedOrFailed);
+        assert!(
+            matches!(auth_failure(&locked, true), AuthState::Failed(text) if text.contains("System keyring unavailable"))
+        );
+    }
+
     #[tokio::test]
     async fn cancellation_releases_listener() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
