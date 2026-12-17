@@ -2,7 +2,7 @@
 //! person isn't looking at. Clicking one opens that room and raises the window.
 
 use crate::AppState;
-use rixmat_sdk::{Action, AuthState, Snapshot};
+use rixmat_sdk::{AuthState, Snapshot};
 use rune::AppHandle;
 use rune_notify::Notification;
 use std::collections::HashMap;
@@ -78,7 +78,7 @@ pub fn on_click(handle: AppHandle<AppState>) {
             Ok(h) => h.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
         };
-        handle.update(move |s, _| s.dispatch(Action::SelectRoom(room)));
+        handle.update(move |s, _| s.open_room(room));
         match click.activation_token() {
             Some(token) => handle.activate(token),
             None => {

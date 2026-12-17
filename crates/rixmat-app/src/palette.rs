@@ -253,7 +253,7 @@ impl AppState {
                 if !visible {
                     self.dispatch(Action::SelectSpace(None));
                 }
-                self.dispatch(Action::SelectRoom(id));
+                self.open_room(id);
             }
             Cmd::Space(id) => self.dispatch(Action::SelectSpace(Some(id))),
             Cmd::ToggleDebug => self.toggle_debug(),

@@ -25,6 +25,38 @@ use std::path::PathBuf;
 use theme::{Colors, ThemeDoc};
 
 const COMPOSER_H: f32 = 36.0;
+const RAIL_W: f32 = 60.0;
+const SIDEBAR_W: f32 = 240.0;
+const THREAD_W: f32 = 300.0;
+/// The narrowest the room column (timeline and composer) gets; below it another column yields.
+const ROOM_MIN_W: f32 = 360.0;
+
+/// Which columns of the main row fit the window. Wide: rail, room list, room and thread side
+/// by side. Narrower, an open thread takes the room's place; narrower still, the rail and room
+/// list hide behind the top bar's Rooms toggle and show in the room's place when it's on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Columns {
+    /// The room list lives behind the Rooms toggle.
+    compact: bool,
+    nav: bool,
+    room: bool,
+    thread: bool,
+    /// The thread sits beside the room rather than in its place.
+    thread_beside: bool,
+}
+
+impl Columns {
+    fn fit(s: &AppState, width: f32) -> Self {
+        let nav_w = RAIL_W + SIDEBAR_W;
+        let thread_open = s.snap.active_thread.is_some();
+        let compact = width < nav_w + ROOM_MIN_W;
+        let nav = !compact || s.nav_open;
+        let nav_only = compact && s.nav_open;
+        let thread_beside = thread_open && width >= nav_w + ROOM_MIN_W + THREAD_W;
+        let thread = thread_open && !nav_only;
+        Self { compact, nav, room: !nav_only && (!thread_open || thread_beside), thread, thread_beside }
+    }
+}
 
 struct AppState {
     backend: Box<dyn Backend>,
@@ -34,6 +66,10 @@ struct AppState {
     thread_draft: TextEdit,
     recovery_key: TextEdit,
     invite: TextEdit,
+    /// The room header shows the invite field instead of its Invite button.
+    inviting: bool,
+    /// In a narrow window, the room list shows in place of the room.
+    nav_open: bool,
     new_name: TextEdit,
     creating: bool,
     new_encrypted: bool,
@@ -74,6 +110,8 @@ impl AppState {
             thread_draft: TextEdit::default(),
             recovery_key: TextEdit::default(),
             invite: TextEdit::default(),
+            inviting: false,
+            nav_open: false,
             new_name: TextEdit::default(),
             creating: false,
             new_encrypted: true,
@@ -170,8 +208,19 @@ impl AppState {
         if user_id.is_empty() {
             return;
         }
-        self.invite.replace_text("");
+        self.close_invite();
         self.dispatch(Action::InviteUser { room_id, user_id });
+    }
+
+    fn close_invite(&mut self) {
+        self.inviting = false;
+        self.invite.replace_text("");
+    }
+
+    /// Goes to a room the person picked, leaving the room list a narrow window had open.
+    fn open_room(&mut self, room_id: String) {
+        self.nav_open = false;
+        self.dispatch(Action::SelectRoom(room_id));
     }
 
     fn react(&mut self, event_id: String, key: &str) {
@@ -184,12 +233,16 @@ impl AppState {
 
     fn refresh(&mut self) {
         let before = account(&self.snap).map(str::to_owned);
+        let room_before = self.snap.active_room.take();
         self.snap = self.backend.snapshot();
         if account(&self.snap) != before.as_deref() {
             if before.is_some() {
                 self.forget_account();
             }
             self.restore_debug();
+        }
+        if self.snap.active_room != room_before {
+            self.close_invite();
         }
         let notes = self.notifier.diff(&self.snap, self.focused);
         if self.handle.is_some() {
@@ -212,6 +265,8 @@ impl AppState {
             edit.replace_text("");
         }
         self.creating = false;
+        self.inviting = false;
+        self.nav_open = false;
         self.inspected = None;
         self.gifs = GifPicker::default();
         self.error = None;
@@ -303,16 +358,19 @@ fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors
         .focus_border(t.accent)
 }
 
-fn top_bar(s: &AppState, t: Colors) -> El {
-    row()
-        .key("top-bar")
-        .w_full()
-        .h(46.0)
-        .px(14.0)
-        .gap(8.0)
-        .center_y()
-        .fill(t.card)
-        .child(text("RIXMAT").font(type_::TITLE).color(t.text))
+fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
+    let mut bar = row().key("top-bar").w_full().h(46.0).px(14.0).gap(8.0).center_y().fill(t.card);
+    if cols.compact {
+        let unread = !s.nav_open && s.snap.rooms.iter().any(|r| r.unread > 0);
+        let mut toggle = pill_btn("nav-toggle", "Rooms", s.nav_open, t)
+            .help(if s.nav_open { "Back to the room" } else { "Show spaces and rooms" })
+            .on_press(|s: &mut AppState| s.nav_open = !s.nav_open);
+        if unread {
+            toggle = toggle.child(el().key("nav-unread").size(6.0, 6.0).radius(3.0).fill(t.accent).ml(6.0));
+        }
+        bar = bar.child(toggle);
+    }
+    bar.child(text("RIXMAT").font(type_::TITLE).color(t.text))
         .child(text(s.snap.user_id.clone()).shrink().truncate().font(type_::LABEL).color(t.text_secondary))
         .child(spacer())
         .child(
@@ -329,7 +387,7 @@ fn space_rail(s: &AppState, t: Colors) -> El {
     let accent = t.accent;
     let all_active = s.snap.active_space.is_none();
     let mut rail =
-        col().key("space-rail").w(60.0).h_full().py(12.0).gap(8.0).items_center().fill(t.card).child(
+        col().key("space-rail").w(RAIL_W).h_full().py(12.0).gap(8.0).items_center().fill(t.card).child(
             el().key("space-all")
                 .role("button")
                 .label("All spaces")
@@ -386,8 +444,8 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
                     .radius(radius::SM)
                     .fill(t.card)
                     .border(1.0, t.card_border)
-                    .child(text(inv.name.clone()).font(type_::BODY).color(t.text))
-                    .child(text(inv.inviter.clone()).font(type_::LABEL).color(t.text_secondary))
+                    .child(text(inv.name.clone()).font(type_::BODY).color(t.text).truncate())
+                    .child(text(inv.inviter.clone()).font(type_::LABEL).color(t.text_secondary).truncate())
                     .child(
                         row()
                             .gap(6.0)
@@ -434,7 +492,7 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
             .radius(radius::SM)
             .fill(if selected { accent.alpha(0.18) } else { Color::TRANSPARENT })
             .hover_fill(t.hover)
-            .on_press(move |s: &mut AppState| s.dispatch(Action::SelectRoom(id.clone())))
+            .on_press(move |s: &mut AppState| s.open_room(id.clone()))
             .child(text(room.name.clone()).font(type_::BODY).color(t.text).grow(1.0).truncate());
         if room.unread > 0 {
             r = r.child(
@@ -450,7 +508,7 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
 
     col()
         .key("room-sidebar")
-        .w(240.0)
+        .w(SIDEBAR_W)
         .h_full()
         .min_h(0.0)
         .padding(12.0)
@@ -548,7 +606,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
             row()
                 .gap(8.0)
                 .center_y()
-                .child(text(m.sender.clone()).font(type_::LABEL).color(t.text))
+                .child(text(m.sender.clone()).font(type_::LABEL).color(t.text).shrink().truncate())
                 .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary))
                 .children(send_status(m, t)),
         )
@@ -717,70 +775,86 @@ fn room_header(s: &AppState, title: String, t: Colors) -> El {
         .gap(8.0)
         .center_y()
         .child(text(title).font(type_::TITLE).color(t.text).shrink().truncate());
-    if room.is_some_and(|r| r.encrypted) {
+    // An open invite field needs the room more than the label does.
+    if room.is_some_and(|r| r.encrypted) && !s.inviting {
         header = header.child(text("Encrypted").font(type_::LABEL).color(t.text_secondary));
     }
     header = header.child(spacer());
     if let Some(room) = room {
         let room_id = room.id.clone();
-        header = header
-            .child(
-                field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t)
-                    .w(200.0)
-                    .h(28.0)
-                    .on_edit(|s: &mut AppState| &mut s.invite)
-                    .on_submit(|s: &mut AppState, _| s.invite()),
+        let invite = if s.inviting {
+            field(&s.invite, "invite-input", "Invite", "@user:server".into(), t)
+                .w(200.0)
+                .min_w(120.0)
+                .shrink()
+                .h(28.0)
+                .on_edit(|s: &mut AppState| &mut s.invite)
+                .on_submit(|s: &mut AppState, _| s.invite())
+                .on_escape(|s: &mut AppState, tx: &mut Tx| {
+                    s.close_invite();
+                    tx.return_focus("invite-open", false);
+                })
+                .on_focus_change(|s: &mut AppState, focused: bool, _: &mut Tx| {
+                    if !focused {
+                        s.close_invite();
+                    }
+                })
+        } else {
+            pill_btn("invite-open", "Invite", false, t).help("Invite someone to this room").on_press(
+                |s: &mut AppState, tx: &mut Tx| {
+                    s.inviting = true;
+                    tx.focus("invite-input", false);
+                },
             )
-            .child(
-                pill_btn("popout-room", "Pop out", false, t)
-                    .help("Open this room in its own window")
-                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
-                        s.pop_out(popout::Target::Room(room_id.clone()), tx)
-                    }),
-            );
+        };
+        header = header.child(invite).child(
+            pill_btn("popout-room", "Pop out", false, t).help("Open this room in its own window").on_press(
+                move |s: &mut AppState, tx: &mut rune::Tx| {
+                    s.pop_out(popout::Target::Room(room_id.clone()), tx)
+                },
+            ),
+        );
     }
     header
 }
 
-fn thread_pane(s: &AppState, t: Colors) -> El {
+/// The open thread: a 300-point column beside the room, or in the room's place when `beside`
+/// doesn't fit, with a Back button where Close was.
+fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
     let mut feed = col().w_full().gap(10.0).padding(14.0);
     for m in s.snap.thread_messages() {
         feed = feed.child(message_row(s, m, true, t));
     }
-
-    col()
-        .key("thread-pane")
-        .w(300.0)
-        .h_full()
-        .min_h(0.0)
-        .fill(t.card)
+    let close = |label: &str| {
+        pill_btn("close-thread", label, false, t)
+            .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None)))
+    };
+    let mut header = row().w_full().h(42.0).px(14.0).center_y().gap(6.0);
+    if !beside {
+        header = header.child(close("← Back").help("Back to the room"));
+    }
+    header = header
+        .child(text("Thread").font(type_::TITLE).color(t.text).shrink().truncate())
+        .child(spacer())
         .child(
-            row()
-                .w_full()
-                .h(42.0)
-                .px(14.0)
-                .center_y()
-                .justify_between()
-                .gap(6.0)
-                .child(text("Thread").font(type_::TITLE).color(t.text))
-                .child(spacer())
-                .child(
-                    pill_btn("popout-thread", "Pop out", false, t)
-                        .help("Open this thread in its own window")
-                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
-                            let (Some(room_id), Some(root)) =
-                                (s.snap.active_room.clone(), s.snap.active_thread.clone())
-                            else {
-                                return;
-                            };
-                            s.pop_out(popout::Target::Thread { room_id, root }, tx);
-                        }),
-                )
-                .child(
-                    pill_btn("close-thread", "Close", false, t)
-                        .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None))),
-                ),
-        )
+            pill_btn("popout-thread", "Pop out", false, t)
+                .help("Open this thread in its own window")
+                .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
+                    let (Some(room_id), Some(root)) =
+                        (s.snap.active_room.clone(), s.snap.active_thread.clone())
+                    else {
+                        return;
+                    };
+                    s.pop_out(popout::Target::Thread { room_id, root }, tx);
+                }),
+        );
+    if beside {
+        header = header.child(close("Close"));
+    }
+
+    let pane = col().key("thread-pane").h_full().min_h(0.0).fill(t.card);
+    if beside { pane.w(THREAD_W) } else { pane.grow(1.0).shrink() }
+        .child(header)
         .child(hairline(t.card_border))
         .child(
             col()
@@ -829,10 +903,18 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         return signin::view(s, t);
     }
 
+    let cols = Columns::fit(s, cx.window_size().0);
     let mut main = row().w_full().grow(1.0).min_h(0.0);
-    main = main.child(space_rail(s, t)).child(room_sidebar(s, t)).child(timeline_pane(s, t));
-    if s.snap.active_thread.is_some() {
-        main = main.child(thread_pane(s, t));
+    if cols.nav {
+        main = main.child(space_rail(s, t));
+        let sidebar = room_sidebar(s, t);
+        main = main.child(if cols.room || cols.thread { sidebar } else { sidebar.grow(1.0) });
+    }
+    if cols.room {
+        main = main.child(timeline_pane(s, t));
+    }
+    if cols.thread {
+        main = main.child(thread_pane(s, cols.thread_beside, t));
     }
 
     col()
@@ -843,7 +925,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .instant_changes()
         // Global shortcuts from inside a field or any focused control; `AppSpec::on_key` covers no focus.
         .on_key_preview(on_key)
-        .child(top_bar(s, t))
+        .child(top_bar(s, cols, t))
         .child(hairline(t.card_border))
         .child(main)
         .children(gif_picker::popover(s, t))
@@ -878,7 +960,16 @@ fn spec() -> AppSpec<AppState> {
                 s.open_settings();
                 s.dispatch(Action::StartEmojiVerify);
             }),
+            ("room", |s| s.dispatch(Action::OpenThread(None))),
+            ("rooms", |s| s.nav_open = true),
+            ("invite", |s| {
+                s.dispatch(Action::OpenThread(None));
+                s.inviting = true;
+                s.invite.replace_text("@bob:localhost");
+            }),
             ("gif", |s| {
+                // The picker belongs to the room's composer, which an open thread covers in a narrow window.
+                s.dispatch(Action::OpenThread(None));
                 s.draft.replace_text("/gif party");
                 s.gif_draft_changed(Composer::Main);
                 s.gifs.select(5);
@@ -914,6 +1005,7 @@ fn spec() -> AppSpec<AppState> {
         ],
         on_key: Some(on_key),
         setup: Some(|s, waker| s.images = media::Images::new(waker)),
+        min_size: Some((480.0, 400.0)),
         ..AppSpec::new("RIXMAT", (1100.0, 720.0), AppState::default, view)
     }
 }
@@ -1062,10 +1154,6 @@ mod tests {
         assert_eq!(rt.state.snap.messages[0].reactions.len(), 1);
         rt.click("react-m1-👍");
         assert!(rt.state.snap.messages[0].reactions.is_empty());
-
-        rt.state.invite.replace_text("@bob:localhost");
-        rt.state.invite();
-        assert!(rt.state.invite.text.is_empty());
 
         rt.click("settings-open");
         rt.click("settings-advanced");
@@ -1385,6 +1473,8 @@ mod tests {
         rt.state.thread_draft.replace_text("reply");
         rt.state.recovery_key.replace_text("EsTj 3yST");
         rt.state.invite.replace_text("@bob:x");
+        rt.state.inviting = true;
+        rt.state.nav_open = true;
         rt.state.error = Some("old failure".into());
         rt.state.search_gifs("cats");
         sign_out(&mut rt);
@@ -1392,7 +1482,91 @@ mod tests {
         for edit in [&s.draft, &s.thread_draft, &s.recovery_key, &s.invite] {
             assert!(edit.text.is_empty());
         }
-        assert!(s.error.is_none() && !s.gifs.is_open());
+        assert!(s.error.is_none() && !s.gifs.is_open() && !s.inviting && !s.nav_open);
+    }
+
+    #[test]
+    fn invite_opens_from_the_button_and_closes_on_enter_escape_or_room_change() {
+        let mut rt = app_rt();
+        assert!(rt.find("invite-input").is_none());
+        rt.click("invite-open");
+        assert_eq!(rt.presented_focus_key(), Some("invite-input"));
+        assert!(rt.find("invite-open").is_none());
+        type_text(&mut rt, "@bob:localhost");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert!(rt.find("invite-input").is_none() && rt.find("invite-open").is_some());
+        assert!(rt.state.invite.text.is_empty() && !rt.state.inviting);
+
+        rt.click("invite-open");
+        type_text(&mut rt, "@half");
+        press(&mut rt, Key::Escape, Mods::NONE);
+        assert!(rt.find("invite-input").is_none());
+        assert!(rt.state.invite.text.is_empty());
+        assert_eq!(rt.presented_focus_key(), Some("invite-open"));
+
+        rt.click("invite-open");
+        rt.state.open_room("r-design".into());
+        rt.click("settings-open");
+        rt.click("settings-close");
+        assert!(!rt.state.inviting && rt.find("invite-input").is_none());
+    }
+
+    fn rect(rt: &Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
+        rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).map(|e| e.rect)
+    }
+
+    /// The app at `w`×`h` with the fake account's open thread closed.
+    fn sized_rt(w: f32, h: f32) -> Runtime<AppState> {
+        let mut rt = App::new(spec()).headless_runtime((w, h), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("close-thread");
+        assert!(rect(&rt, "thread-pane").is_none());
+        rt
+    }
+
+    #[test]
+    fn an_open_thread_takes_the_rooms_place_when_both_dont_fit() {
+        let mut rt = sized_rt(1100.0, 720.0);
+        rt.click("open-thread-m5");
+        assert!(rect(&rt, "timeline-pane").is_some() && rect(&rt, "thread-pane").is_some());
+        assert!(rect(&rt, "room-sidebar").is_some());
+
+        let mut rt = sized_rt(800.0, 600.0);
+        rt.click("open-thread-m5");
+        assert!(rect(&rt, "timeline-pane").is_none(), "the thread replaces the room");
+        assert!(rect(&rt, "room-sidebar").is_some());
+        let pane = rect(&rt, "thread-pane").unwrap();
+        assert!(pane[2] >= ROOM_MIN_W, "thread is {} wide", pane[2]);
+        rt.click("close-thread");
+        assert!(rect(&rt, "thread-pane").is_none() && rect(&rt, "timeline-pane").is_some());
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_room_and_hides_the_room_list_behind_a_toggle() {
+        let mut rt = sized_rt(480.0, 400.0);
+        assert!(rect(&rt, "room-sidebar").is_none() && rect(&rt, "space-rail").is_none());
+        let composer = rect(&rt, "draft-input").unwrap();
+        assert!(composer[2] >= 300.0, "composer is {} wide", composer[2]);
+        let feed = rect(&rt, "feed-scroll").unwrap();
+        assert!(feed[2] >= 470.0, "timeline is {} wide", feed[2]);
+        for key in ["send-main", "invite-open", "popout-room", "settings-open", "nav-toggle"] {
+            let r = rect(&rt, key).unwrap();
+            assert!(r[0] >= 0.0 && r[0] + r[2] <= 480.0, "{key} at {r:?} is clipped");
+        }
+
+        rt.click("nav-toggle");
+        assert!(rect(&rt, "timeline-pane").is_none());
+        assert!(rect(&rt, "space-rail").is_some());
+        rt.click("room-r-design");
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-design"));
+        assert!(rect(&rt, "room-sidebar").is_none() && rect(&rt, "timeline-pane").is_some());
+        rt.click("nav-toggle");
+        rt.click("room-r-general");
+
+        rt.click("open-thread-m5");
+        assert!(rect(&rt, "timeline-pane").is_none() && rect(&rt, "thread-pane").is_some());
+        rt.click("close-thread");
+        assert!(rect(&rt, "timeline-pane").is_some());
     }
 
     #[test]

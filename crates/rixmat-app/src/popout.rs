@@ -221,6 +221,8 @@ mod tests {
     fn room_popout_stays_on_its_room_and_sends_there() {
         let mut rt = Runtime::new(AppState::default(), either, (480.0, 640.0), Env::new(true, 2.0));
         rt.frame(0.0);
+        // At this width the open thread covers the room and its header.
+        rt.click("close-thread");
         rt.click("popout-room");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.popouts.len(), 1);
