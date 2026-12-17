@@ -3,7 +3,9 @@ use crate::attachments::{Draft, Files};
 use crate::gif_picker::{Composer, GifPicker};
 use crate::theme::{self, Density, ThemeDoc};
 use crate::view::members::Panel;
-use crate::{media, mentions, notify, palette, popout, prefs, reactions, reply_edit, settings, signin};
+use crate::{
+    link_preview, media, mentions, notify, palette, popout, prefs, reactions, reply_edit, settings, signin,
+};
 use rixmat_sdk::{Action, AuthState, Backend, FakeBackend, Snapshot, gif::parse_gif_command};
 use rune::{AppHandle, TextEdit};
 use std::collections::HashMap;
@@ -64,6 +66,7 @@ pub(crate) struct AppState {
     pub(crate) prefs_path: Option<PathBuf>,
     pub(crate) images: media::Images,
     pub(crate) viewers: HashMap<String, crate::viewer::Viewer>,
+    pub(crate) links: link_preview::Links,
     pub(crate) popouts: Vec<popout::Popout>,
     pub(crate) notifier: notify::Notifier,
     /// Whether the window has focus, so the open room doesn't notify.
@@ -121,6 +124,7 @@ impl AppState {
             prefs_path: None,
             images: media::Images::default(),
             viewers: HashMap::new(),
+            links: link_preview::Links::default(),
             popouts: Vec::new(),
             notifier: notify::Notifier::default(),
             focused: true,
@@ -138,6 +142,8 @@ impl AppState {
                 self.debug_inspector = saved.features.as_ref().is_some_and(|f| f.debug_inspector);
                 self.send_typing = saved.typing_notices();
                 self.send_read_receipts = saved.read_receipts();
+                self.links.on = saved.link_previews.unwrap_or(true);
+                self.links.in_encrypted = saved.link_previews_encrypted.unwrap_or(false);
                 self.restore_debug();
             }
             Err(e) => self.error = Some(e),
@@ -150,15 +156,19 @@ impl AppState {
         let Some(path) = &self.prefs_path else {
             return;
         };
-        let prefs = prefs::Prefs::new(
-            &self.theme,
-            &self.custom_themes,
-            self.text_size,
-            self.density,
-            self.debug_inspector,
-            self.send_typing,
-            self.send_read_receipts,
-        );
+        let prefs = prefs::Prefs {
+            link_previews: Some(self.links.on),
+            link_previews_encrypted: Some(self.links.in_encrypted),
+            ..prefs::Prefs::new(
+                &self.theme,
+                &self.custom_themes,
+                self.text_size,
+                self.density,
+                self.debug_inspector,
+                self.send_typing,
+                self.send_read_receipts,
+            )
+        };
         if let Err(e) = prefs::save(path, &prefs) {
             self.error = Some(e);
         }
@@ -342,6 +352,7 @@ impl AppState {
         self.error = None;
         self.images.clear();
         self.viewers.clear();
+        self.links.hidden.clear();
         self.notifier = notify::Notifier::default();
         self.presence = crate::presence::Presence::default();
         self.popouts.drain(..).for_each(popout::Popout::close);

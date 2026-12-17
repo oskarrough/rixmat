@@ -4,8 +4,10 @@
 pub mod gif;
 mod matrix;
 pub mod mentions;
+mod preview;
 mod rooms;
 pub use matrix::MatrixBackend;
+pub use preview::{LinkPreview, Preview};
 pub use rooms::{Member, Role, RoomDetails};
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -444,6 +446,10 @@ pub trait Backend {
     /// The file behind a message's `mxc_url`. The first ask starts a
     /// download and answers `Loading`; the backend wakes the UI when it lands.
     fn media(&self, mxc_url: &str) -> Media;
+    /// What the homeserver says about a web link; the first ask starts the fetch, like `media`.
+    fn link_preview(&self, _url: &str) -> Preview {
+        Preview::Unavailable
+    }
 }
 
 /// The GIF fake image messages show, so headless renders have a real image.
@@ -457,7 +463,12 @@ pub struct FakeBackend {
     details: HashMap<String, RoomDetails>,
     next_msg: u64,
     media: HashMap<String, Arc<[u8]>>,
+    previews: HashMap<String, LinkPreview>,
 }
+
+/// Links in the fake #scratch room that have canned previews.
+pub const FAKE_VIDEO_LINK: &str = "https://www.youtube.com/watch?v=rixmat-demo";
+pub const FAKE_ARTICLE_LINK: &str = "https://blog.example.org/sliding-sync";
 
 impl Default for FakeBackend {
     fn default() -> Self {
@@ -573,6 +584,14 @@ impl FakeBackend {
                     ..fake_msg("m8", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 31), "Trying it on Windows now, [@Oskar](https://matrix.to/#/@oskar:matrix.org) is the installer signed?")
                 },
                 fake_msg("m9", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 32), "Popouts work, and the emoji picker is lovely."),
+                Message {
+                    room_id: "r-notes".into(),
+                    ..fake_msg("n1", "@maya:matrix.org", "Maya", fake_at(0, 11, 2), &format!("The talk about the timeline rewrite: {FAKE_VIDEO_LINK}"))
+                },
+                Message {
+                    room_id: "r-notes".into(),
+                    ..fake_msg("n2", "@alex:matrix.org", "Alex Rivera", fake_at(0, 11, 20), &format!("Good write-up on why big accounts stay fast ({FAKE_ARTICLE_LINK})."))
+                },
             ],
             active_thread: Some("m2".into()),
             first_unread: Some("m8".into()),
@@ -585,7 +604,23 @@ impl FakeBackend {
             ("mxc://fake/avatar-maya".to_owned(), Arc::from(FAKE_AVATAR_MAYA)),
             ("mxc://fake/avatar-design".to_owned(), Arc::from(FAKE_AVATAR_DESIGN)),
         ]);
-        Self { details: rooms::samples(), state, next_msg: 10, media }
+        let previews = HashMap::from([
+            (FAKE_VIDEO_LINK.to_owned(), LinkPreview {
+                site_name: Some("YouTube".into()),
+                title: Some("Rewriting a Matrix timeline in Rust, one diff at a time".into()),
+                description: Some("How the client keeps thousands of events smooth.".into()),
+                image: Some("mxc://fake/ship-it".into()),
+                author: Some("Rixmat Dev Diaries".into()),
+            }),
+            (FAKE_ARTICLE_LINK.to_owned(), LinkPreview {
+                site_name: Some("Example Engineering".into()),
+                title: Some("Sliding Sync: why big accounts open instantly".into()),
+                description: Some("The server sends only the rooms on screen, sorted, and fills in the rest as you scroll. Here is what that means for a client with five hundred rooms.".into()),
+                image: Some("mxc://fake/avatar-design".into()),
+                author: None,
+            }),
+        ]);
+        Self { details: rooms::samples(), state, next_msg: 10, media, previews }
     }
 }
 
@@ -711,6 +746,10 @@ impl Backend for FakeBackend {
             Some(bytes) => Media::Ready(bytes.clone()),
             None => Media::Failed("No such fake media".into()),
         }
+    }
+
+    fn link_preview(&self, url: &str) -> Preview {
+        self.previews.get(url).cloned().map_or(Preview::Unavailable, Preview::Ready)
     }
 
     fn dispatch(&mut self, action: Action) {

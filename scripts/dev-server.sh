@@ -46,6 +46,7 @@ case "${1:-start}" in
         -e TUWUNEL_ALLOW_FEDERATION=false \
         -e TUWUNEL_RATE_LIMITING__LOGIN__ACCOUNT__PER_SECOND=0 \
         -e TUWUNEL_RATE_LIMITING__LOGIN__FAILED__PER_SECOND=0 \
+        -e TUWUNEL_URL_PREVIEW_DOMAIN_CONTAINS_ALLOWLIST='["*"]' \
         "$IMAGE" >/dev/null
     fi
     wait_up

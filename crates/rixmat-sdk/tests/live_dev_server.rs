@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rixmat_sdk::{
-    Action, AuthState, Backend, FAKE_GIF, MatrixBackend, Media, Message, MessageKind, Snapshot,
+    Action, AuthState, Backend, FAKE_GIF, MatrixBackend, Media, Message, MessageKind, Preview, Snapshot,
 };
 use std::{
     sync::mpsc,
@@ -562,4 +562,35 @@ fn a_mention_pings_the_mentioned_user() {
     alice.until("reply mentions alice", |s| find(s, &answer).is_some_and(|m| m.highlighted));
     alice.sign_out();
     bob.sign_out();
+}
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with user alice, and internet for the server"]
+fn the_homeserver_previews_links() {
+    let alice = User::sign_in("alice");
+    let ask = |url: &str| loop {
+        match alice.backend.link_preview(url) {
+            Preview::Loading => {
+                let _ = alice.rx.recv_timeout(Duration::from_secs(30));
+            }
+            other => return other,
+        }
+    };
+    let Preview::Ready(video) = ask("https://www.youtube.com/watch?v=jNQXAC9IVRw") else {
+        panic!("no preview; does the server allow previews and reach the internet?");
+    };
+    assert_eq!(video.title.as_deref(), Some("Me at the zoo"));
+    let thumb = video.image.expect("the server stores the thumbnail");
+    let bytes = loop {
+        match alice.backend.media(&thumb) {
+            Media::Loading => {
+                let _ = alice.rx.recv_timeout(Duration::from_secs(30));
+            }
+            Media::Ready(bytes) => break bytes,
+            Media::Failed(e) => panic!("{e}"),
+        }
+    };
+    assert!(bytes.len() > 1000);
+    assert_eq!(ask("https://invalid.invalid/"), Preview::Unavailable, "a failure is just no card");
+    alice.sign_out();
 }

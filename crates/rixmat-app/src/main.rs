@@ -6,6 +6,7 @@ mod avatar;
 mod fake_gif;
 mod gif_picker;
 mod keys;
+mod link_preview;
 mod media;
 mod mentions;
 mod menus;

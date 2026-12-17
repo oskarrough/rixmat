@@ -27,6 +27,10 @@ pub struct Prefs {
     pub typing_notices: Option<bool>,
     #[serde(default)]
     pub read_receipts: Option<bool>,
+    #[serde(default)]
+    pub link_previews: Option<bool>,
+    #[serde(default)]
+    pub link_previews_encrypted: Option<bool>,
 }
 
 /// Keep the existing JSON path; serde ignores the retired panel switches.
@@ -55,6 +59,8 @@ impl Prefs {
             features: Some(Inspection { debug_inspector }),
             typing_notices: Some(typing_notices),
             read_receipts: Some(read_receipts),
+            link_previews: None,
+            link_previews_encrypted: None,
         }
     }
 

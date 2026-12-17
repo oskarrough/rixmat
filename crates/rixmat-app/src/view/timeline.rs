@@ -8,7 +8,7 @@ use crate::gif_picker::Composer;
 use crate::mentions::Field;
 use crate::state::AppState;
 use crate::theme::BASE_TEXT_SIZE;
-use crate::{media, menus, reactions, reply_edit, theme::Colors};
+use crate::{link_preview, media, menus, reactions, reply_edit, theme::Colors};
 use rixmat_sdk::Message;
 use rune::tok::radius;
 use rune::{Align, Color, Cursor, El, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, hairline, row, text};
@@ -103,7 +103,8 @@ pub(crate) fn message_row(
             &reply_edit::surface(m, in_thread, window),
             menu.text(media::body(s, m, t)),
             t,
-        ));
+        ))
+        .children(link_preview::card(s, m, window, t));
     if grouped {
         if pinned {
             card = card.child(super::pins::glyph(m, t).group_opacity(1.0, 0.0).pin(

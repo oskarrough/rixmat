@@ -1,11 +1,12 @@
 mod keyring_store;
 mod loopback;
 mod media;
+mod previews;
 mod session;
 mod sync_views;
 mod verify;
 
-use crate::{Action, AuthState, Backend, Media, Snapshot};
+use crate::{Action, AuthState, Backend, Media, Preview, Snapshot};
 use anyhow::{Context, Result, ensure};
 use keyring_store::Secrets;
 use matrix_sdk::{
@@ -37,6 +38,7 @@ pub struct MatrixBackend {
     actions: mpsc::Sender<Action>,
     snapshots: watch::Receiver<Arc<Snapshot>>,
     media: Arc<media::MediaStore>,
+    previews: Arc<previews::PreviewStore>,
 }
 
 impl MatrixBackend {
@@ -59,13 +61,24 @@ impl MatrixBackend {
             watch::channel(Arc::new(Snapshot { auth: AuthState::Restoring, ..Default::default() }));
         let (media, media_rx) = media::MediaStore::new();
         let store = media.clone();
+        let (previews, preview_rx) = previews::PreviewStore::new();
+        let preview_store = previews.clone();
         std::thread::Builder::new().name("rixmat-matrix".into()).stack_size(8 * 1024 * 1024).spawn(
             move || {
-                let mut actor = Actor { rx, tx, on_change, dir, media: store, media_rx };
+                let mut actor = Actor {
+                    rx,
+                    tx,
+                    on_change,
+                    dir,
+                    media: store,
+                    media_rx,
+                    previews: preview_store,
+                    preview_rx,
+                };
                 runtime.block_on(actor.run());
             },
         )?;
-        Ok(Self { actions, snapshots, media })
+        Ok(Self { actions, snapshots, media, previews })
     }
     pub fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
         self.snapshots.clone()
@@ -87,6 +100,9 @@ impl Backend for MatrixBackend {
     fn media(&self, mxc_url: &str) -> Media {
         self.media.get(mxc_url)
     }
+    fn link_preview(&self, url: &str) -> Preview {
+        self.previews.get(url)
+    }
 }
 
 struct Actor {
@@ -96,6 +112,8 @@ struct Actor {
     dir: Option<PathBuf>,
     media: Arc<media::MediaStore>,
     media_rx: mpsc::UnboundedReceiver<media::Request>,
+    previews: Arc<previews::PreviewStore>,
+    preview_rx: mpsc::UnboundedReceiver<previews::Request>,
 }
 
 impl Actor {
@@ -252,6 +270,10 @@ impl Actor {
                     media::Request::Fetch(mxc_url) => self.media.fetch(&client, mxc_url),
                     media::Request::Landed => (),
                 },
+                Some(request) = self.preview_rx.recv() => match request {
+                    previews::Request::Fetch(url) => self.previews.fetch(&client, url),
+                    previews::Request::Landed => (),
+                },
                 action = self.rx.recv() => match action {
                     Some(Action::SignOut) => break true,
                     None => break false,
@@ -264,6 +286,7 @@ impl Actor {
         drop(views);
         drop(verifier);
         self.media.clear();
+        self.previews.clear();
         // An idle sync can sit in a 30 s long-poll; dropping the service ends it anyway.
         let _ = timeout(Duration::from_secs(3), sync.stop()).await;
         drop(sync);

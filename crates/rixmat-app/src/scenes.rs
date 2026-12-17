@@ -76,6 +76,8 @@ pub(crate) const SCENES: &[Scene] = &[
         s.theme = theme::preset("Paper Light").unwrap_or_default();
         viewer(s);
     }),
+    ("links", |s| links_scene(s, false)),
+    ("links-paper", |s| links_scene(s, true)),
     ("files", files),
     ("files-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
@@ -245,6 +247,15 @@ fn mention_scene(s: &mut AppState, paper: bool) {
 fn viewer(s: &mut AppState) {
     s.dispatch(Action::OpenThread(None));
     s.open_image(None, "m5");
+}
+
+/// #scratch, unencrypted, with a YouTube card and an article card, the first one hovered.
+fn links_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.open_room("r-notes".into());
+    rune::scene_hover("link-n1");
 }
 
 fn files(s: &mut AppState) {

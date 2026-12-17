@@ -85,14 +85,31 @@ fn toggle_row(key: &str, label: &str, detail: &str, on: bool, t: Colors) -> El {
 }
 
 fn advanced(s: &AppState, t: Colors) -> El {
-    toggle_row(
+    let previews = toggle_row(
+        "link-previews",
+        "Link previews",
+        "Show a card under messages with links. Your homeserver fetches the page, not this app.",
+        s.links.on,
+        t,
+    )
+    .on_press(AppState::toggle_link_previews);
+    let encrypted = toggle_row(
+        "link-previews-encrypted",
+        "Also in encrypted rooms",
+        "Asking for a preview tells your homeserver which link was shared.",
+        s.links.in_encrypted,
+        t,
+    )
+    .on_press(AppState::toggle_encrypted_previews);
+    let debug = toggle_row(
         "debug-inspector",
         "Debug inspector",
         "Show performance stats and click any message to see its raw event.",
         s.debug_inspector,
         t,
     )
-    .on_press(AppState::toggle_debug)
+    .on_press(AppState::toggle_debug);
+    col().w_full().gap(4.0).child(previews).children(s.links.on.then_some(encrypted)).child(debug)
 }
 
 fn verification_status(s: &AppState) -> &'static str {
