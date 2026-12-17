@@ -355,6 +355,7 @@ impl AppState {
             height: gif.height,
             body,
             thread_root: target.thread_root,
+            in_reply_to: None,
         });
     }
 }

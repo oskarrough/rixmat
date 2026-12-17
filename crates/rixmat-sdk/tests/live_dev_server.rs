@@ -175,6 +175,7 @@ fn two_users_talk_in_an_encrypted_room() {
         height: Some(135),
         body: String::new(),
         thread_root: None,
+        in_reply_to: None,
     });
     let snap = bob.until("image", |s| find(s, "ship-it.gif").is_some());
     let MessageKind::Image { mxc_url, .. } = find(&snap, "ship-it.gif").unwrap().kind.clone() else {
@@ -255,6 +256,7 @@ fn attachments_round_trip_in_plain_and_encrypted_rooms() {
                 height: None,
                 body: body.into(),
                 thread_root: thread_root.clone(),
+                in_reply_to: None,
             });
             alice.until("local echo", |s| {
                 s.messages.iter().any(|m| m.body == body && m.pending && m.thread_root == thread_root)

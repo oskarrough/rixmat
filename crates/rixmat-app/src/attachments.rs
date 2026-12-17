@@ -1,5 +1,6 @@
 //! Files belong to a draft, not to whichever room is visible when a read completes.
 
+use crate::reply_edit;
 use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::{Action, Media};
@@ -368,6 +369,12 @@ impl AppState {
         };
         let mut caption = edit.text.clone();
         edit.replace_text("");
+        let surface = match draft {
+            Draft::Room => reply_edit::room_surface(&key),
+            Draft::Thread => reply_edit::thread_surface(&key),
+            Draft::Popout(_) => key.clone(),
+        };
+        let mut in_reply_to = self.take_reply(&surface);
         for file in self.files.staged.remove(&key).unwrap_or_default() {
             let size = file.preview.as_ref().and_then(Image::size);
             self.backend.dispatch(Action::SendAttachment {
@@ -379,6 +386,7 @@ impl AppState {
                 width: size.map(|s| s[0]),
                 height: size.map(|s| s[1]),
                 body: std::mem::take(&mut caption),
+                in_reply_to: in_reply_to.take(),
             });
         }
         self.refresh();

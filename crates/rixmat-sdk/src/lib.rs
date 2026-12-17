@@ -276,6 +276,8 @@ pub enum Action {
         height: Option<u32>,
         body: String,
         thread_root: Option<String>,
+        /// The event this file answers, as for `Reply`.
+        in_reply_to: Option<String>,
     },
     ToggleReaction {
         room_id: String,
@@ -593,6 +595,16 @@ impl FakeBackend {
         self.state.active_thread = None;
     }
 
+    /// How a reply to `id` quotes it, if it's loaded.
+    fn quote(&self, id: &str) -> Option<ReplyTo> {
+        let m = self.state.messages.iter().find(|m| m.id == id)?;
+        Some(ReplyTo {
+            event_id: m.id.clone(),
+            sender_name: m.sender_name.clone(),
+            excerpt: excerpt(&m.body),
+        })
+    }
+
     /// Refreshes the quoted line of every reply to `event_id`.
     fn requote(&mut self, event_id: &str) {
         let Some(body) = self.state.messages.iter().find(|m| m.id == event_id).map(|m| excerpt(&m.body))
@@ -698,7 +710,18 @@ impl Backend for FakeBackend {
                     ..Default::default()
                 });
             }
-            Action::SendAttachment { room_id, filename, mime, bytes, width, height, body, thread_root } => {
+            Action::SendAttachment {
+                room_id,
+                filename,
+                mime,
+                bytes,
+                width,
+                height,
+                body,
+                thread_root,
+                in_reply_to,
+            } => {
+                let reply_to = in_reply_to.and_then(|id| self.quote(&id));
                 let mxc_url = format!("mxc://fake/{}", self.next_msg);
                 let size = Some(bytes.len() as u64);
                 self.media.insert(mxc_url.clone(), Arc::from(bytes));
@@ -720,6 +743,7 @@ impl Backend for FakeBackend {
                     timestamp_ms: now_ms(),
                     thread_root,
                     kind,
+                    reply_to,
                     ..Default::default()
                 });
             }
@@ -743,14 +767,9 @@ impl Backend for FakeBackend {
                 }
             }
             Action::Reply { room_id, body, thread_root, in_reply_to } => {
-                let Some(original) = self.state.messages.iter().find(|m| m.id == in_reply_to) else {
+                let Some(reply_to) = self.quote(&in_reply_to) else {
                     self.state.last_error = Some("Cannot reply: message not loaded".into());
                     return;
-                };
-                let reply_to = ReplyTo {
-                    event_id: in_reply_to,
-                    sender_name: original.sender_name.clone(),
-                    excerpt: excerpt(&original.body),
                 };
                 let before = self.state.messages.len();
                 self.dispatch(Action::SendMessage { room_id, body, thread_root });
@@ -948,6 +967,7 @@ mod tests {
             height: Some(480),
             body: String::new(),
             thread_root: Some("m2".into()),
+            in_reply_to: None,
         };
         let debug = format!("{action:?}");
         assert!(!debug.contains("cat.png") && !debug.contains("115"), "{debug}");
@@ -977,6 +997,7 @@ mod tests {
             height: None,
             body: String::new(),
             thread_root: None,
+            in_reply_to: None,
         });
         let MessageKind::Image { mxc_url, .. } = fake.snapshot().messages.last().unwrap().kind.clone() else {
             panic!("sent an image");

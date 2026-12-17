@@ -118,10 +118,15 @@ impl AppState {
         self.respond.replying.remove(surface);
     }
 
+    /// The event a surface's next send answers, clearing its strip.
+    pub fn take_reply(&mut self, surface: &str) -> Option<String> {
+        self.respond.replying.remove(surface).map(|quote| quote.event_id)
+    }
+
     /// Sends `body` from a surface's composer, as a reply when one is waiting there.
     pub fn send_from(&mut self, surface: &str, room_id: String, body: String, thread_root: Option<String>) {
-        let action = match self.respond.replying.remove(surface) {
-            Some(quote) => Action::Reply { room_id, body, thread_root, in_reply_to: quote.event_id },
+        let action = match self.take_reply(surface) {
+            Some(in_reply_to) => Action::Reply { room_id, body, thread_root, in_reply_to },
             None => Action::SendMessage { room_id, body, thread_root },
         };
         self.dispatch(action);
@@ -474,6 +479,28 @@ mod tests {
         let sent = last(&rt);
         assert_eq!(sent.thread_root.as_deref(), Some("m2"));
         assert_eq!(sent.reply_to.map(|r| r.event_id), Some("m3".into()));
+    }
+
+    #[test]
+    fn files_sent_while_replying_go_as_the_reply() {
+        let mut rt = app_rt();
+        for (reply, key, send, root) in [
+            ("reply-m1", "r-general", "send-main", None),
+            ("reply-thread-m3", "m2", "send-thread", Some("m2")),
+        ] {
+            rt.click(reply);
+            rt.state.stage_bytes(key, "a.txt", b"a".to_vec());
+            rt.state.stage_bytes(key, "b.txt", b"b".to_vec());
+            rt.frame(1.0 / 60.0);
+            rt.click(send);
+            let n = rt.state.snap.messages.len();
+            let (first, second) = (&rt.state.snap.messages[n - 2], &rt.state.snap.messages[n - 1]);
+            let quoted = if root.is_some() { "m3" } else { "m1" };
+            assert_eq!(first.reply_to.as_ref().map(|r| r.event_id.as_str()), Some(quoted));
+            assert!(second.reply_to.is_none(), "only the first file carries the reply");
+            assert_eq!(first.thread_root.as_deref(), root);
+            assert!(rt.state.respond.replying.is_empty(), "the strip clears");
+        }
     }
 
     #[test]

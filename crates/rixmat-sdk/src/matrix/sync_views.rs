@@ -329,7 +329,17 @@ impl Views {
                     Ok(())
                 });
             }
-            Action::SendAttachment { room_id, filename, mime, bytes, width, height, body, thread_root } => {
+            Action::SendAttachment {
+                room_id,
+                filename,
+                mime,
+                bytes,
+                width,
+                height,
+                body,
+                thread_root,
+                in_reply_to,
+            } => {
                 if state.max_upload_size.is_some_and(|max| bytes.len() as u64 > max) {
                     state.last_error = Some(format!("{filename} exceeds the server’s upload limit"));
                     return;
@@ -338,7 +348,8 @@ impl Views {
                 self.spawn(async move |client, _| {
                     let timeline = timeline.get(&client).await?;
                     let mime: mime::Mime = mime.parse().context("Invalid MIME type")?;
-                    let config = attachment_config(&mime, bytes.len(), width, height, &body, &filename);
+                    let mut config = attachment_config(&mime, bytes.len(), width, height, &body, &filename);
+                    config.in_reply_to = in_reply_to.map(OwnedEventId::try_from).transpose()?;
                     timeline
                         .send_attachment(AttachmentSource::Data { bytes, filename }, mime, config)
                         .use_send_queue()
