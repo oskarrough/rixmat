@@ -104,6 +104,11 @@ impl GifPicker {
         self.selected = index.min(self.results().len().saturating_sub(1));
     }
 
+    #[cfg(test)]
+    pub fn selected(&self) -> usize {
+        self.selected
+    }
+
     fn results(&self) -> &[GifResult] {
         match &self.phase {
             Phase::Results(r) => r,
@@ -163,6 +168,9 @@ impl AppState {
             self.gifs.source = Source::Samples;
             let results = fake_results(query);
             for r in &results {
+                if self.gifs.previews.contains_key(&r.id) {
+                    continue;
+                }
                 if let Some(n) = fake_index(&r.preview_url) {
                     let image = self.images.decode(fake_gif::sample(n, 96, 72));
                     self.gifs.previews.insert(r.id.clone(), Preview::Ready(image));
@@ -189,12 +197,10 @@ impl AppState {
                 result.map(Some)
             },
             move |result| {
-                if let Ok(None) = result {
-                    return;
+                // `None`: a newer keystroke took over during the debounce.
+                if let Some(result) = result.transpose() {
+                    handle.update(move |s: &mut AppState, _| s.gifs_found(id, result));
                 }
-                handle.update(move |s: &mut AppState, _| {
-                    s.gifs_found(id, result.map(Option::unwrap_or_default))
-                })
             },
         );
     }
@@ -208,6 +214,7 @@ impl AppState {
         self.gifs.selected = 0;
         match result {
             Ok(results) => {
+                self.gifs.previews.retain(|id, _| results.iter().any(|r| r.id == *id));
                 self.fetch_previews(&results);
                 self.gifs.phase = Phase::Results(results);
             }
@@ -225,6 +232,9 @@ impl AppState {
                 self.gifs.previews.insert(r.id.clone(), Preview::Loading);
                 wanted.push((r.id.clone(), r.preview_url.clone()));
             }
+        }
+        if wanted.is_empty() {
+            return;
         }
         gif::fetch_each(GifClient::from_env(), wanted, move |id, bytes| {
             handle.update(move |s: &mut AppState, _| s.preview_landed(&id, bytes))
@@ -255,7 +265,8 @@ impl AppState {
         self.gif_draft_changed(composer);
     }
 
-    /// Arrows, Enter and Escape while the picker is open over `composer`.
+    /// Up/Down, Tab, Enter and Escape while the picker is open over `composer`;
+    /// Left and Right stay with the text field.
     pub fn gif_key(&mut self, composer: Composer, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if !self.gifs.is_open() || self.gifs.composer != composer || ev.mods.cmd || ev.mods.ctrl {
             return false;
@@ -272,8 +283,8 @@ impl AppState {
                 self.gif_submit(composer);
                 return true;
             }
-            Key::Left => -1,
-            Key::Right => 1,
+            Key::Tab if ev.mods.shift => -1,
+            Key::Tab => 1,
             Key::Up => -(COLS as isize),
             Key::Down => COLS as isize,
             _ => return false,
@@ -392,7 +403,7 @@ pub fn popover(s: &AppState, t: Colors) -> Option<El> {
     };
     let (status, body) = match &p.phase {
         Phase::Closed | Phase::Hint => ("GIFs".to_owned(), note("Type to search GIFs".into())),
-        Phase::Searching { .. } => (format!("Searching “{}”…", p.query), grid(s, LIMIT.min(8), t)),
+        Phase::Searching { .. } => (format!("Searching “{}”…", p.query), grid(s, 8, t)),
         Phase::Results(r) if r.is_empty() => {
             (format!("GIFs · {}", p.query), note(format!("No GIFs for “{}”", p.query)))
         }
@@ -418,7 +429,7 @@ pub fn popover(s: &AppState, t: Colors) -> Option<El> {
         .center_y()
         .child(text(status).font(type_::LABEL).color(t.text).shrink().truncate())
         .child(spacer())
-        .child(text("↑↓←→ choose · ↵ send · esc close").font(type_::LABEL).color(t.text_secondary));
+        .child(text("↑↓ ⇥ choose · ↵ send · esc close").font(type_::LABEL).color(t.text_secondary));
     let footer = row()
         .w_full()
         .px(12.0)
@@ -485,7 +496,6 @@ fn tile(s: &AppState, i: usize, gif: &GifResult, t: Colors) -> El {
         .radius(radius::SM)
         .fill(t.control_off)
         .on_press(move |s: &mut AppState, tx: &mut Tx| {
-            s.gifs.selected = i;
             s.pick_gif(i);
             tx.focus(composer.input_key(), false);
         });

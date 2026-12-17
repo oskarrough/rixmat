@@ -1352,13 +1352,33 @@ mod tests {
         assert!(rt.find("gif-11").is_some());
         assert_eq!(rt.state.snap.messages.len(), before);
 
-        press(&mut rt, Key::Right, Mods::NONE);
         press(&mut rt, Key::Down, Mods::NONE);
+        assert_eq!(rt.state.gifs.selected(), 4, "Down keeps the column");
+        press(&mut rt, Key::Tab, Mods::NONE);
+        press(&mut rt, Key::Tab, Mods::NONE);
+        press(&mut rt, Key::Tab, Mods { shift: true, ..Mods::NONE });
+        assert_eq!(rt.state.gifs.selected(), 5, "Tab steps through tiles");
+        assert_eq!(rt.presented_focus_key(), Some("draft-input"), "Tab keeps focus");
         press(&mut rt, Key::Enter, Mods::NONE);
         assert_eq!(last_gif(&rt), ("cats nodding".into(), "r-design".into(), None));
         assert_eq!(rt.state.snap.messages.len(), before + 1);
         assert!(rt.state.draft.text.is_empty());
         assert!(rt.find("gif-picker").is_none());
+    }
+
+    #[test]
+    fn left_and_right_move_the_caret_not_the_selection() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        type_text(&mut rt, "/gif cats");
+        press(&mut rt, Key::Down, Mods::NONE);
+        press(&mut rt, Key::Left, Mods::NONE);
+        press(&mut rt, Key::Left, Mods::NONE);
+        press(&mut rt, Key::Right, Mods::NONE);
+        assert_eq!(rt.state.gifs.selected(), 4);
+        type_text(&mut rt, "x");
+        assert_eq!(rt.state.draft.text, "/gif catxs");
+        assert!(rt.find("gif-picker").is_some());
     }
 
     #[test]
