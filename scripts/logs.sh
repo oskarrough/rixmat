@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-root=${RIXMAX_OBS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/rixmax}
+root=${RIXMAT_OBS_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/rixmat}
 log=$root/logs/events.jsonl
 shopt -s nullglob
 case ${1:-} in

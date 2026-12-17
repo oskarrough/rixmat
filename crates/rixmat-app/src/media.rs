@@ -3,7 +3,7 @@
 
 use crate::AppState;
 use crate::theme::Colors;
-use rixmax_sdk::{Backend, Media, Message, MessageKind};
+use rixmat_sdk::{Backend, Media, Message, MessageKind};
 use rune::tok::{radius, type_};
 use rune::{Color, El, Image, ImageCache, LocalTime, TextStyle, Waker, col, el, text};
 use rune_kit::{Kit, Markdown, MarkdownStyle, PaletteSeed};

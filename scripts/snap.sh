@@ -2,8 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export TZ=UTC LC_ALL=C
-cargo build --locked -p rixmax-app --bin rixmax
-app=${CARGO_TARGET_DIR:-target}/debug/rixmax
+cargo build --locked -p rixmat-app --bin rixmat
+app=${CARGO_TARGET_DIR:-target}/debug/rixmat
 mkdir -p snaps
 "$app" --snap snaps/default.png
 for scene in palette paper sas debug minimal signin signin-password signing-in; do

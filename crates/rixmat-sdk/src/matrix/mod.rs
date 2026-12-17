@@ -47,7 +47,7 @@ impl MatrixBackend {
     }
 
     /// Like [`Self::new`], keeping the session and encrypted store in `dir`
-    /// instead of `$XDG_DATA_HOME/rixmax`, e.g. to run two accounts at once.
+    /// instead of `$XDG_DATA_HOME/rixmat`, e.g. to run two accounts at once.
     pub fn with_data_dir(dir: PathBuf, on_change: impl Fn() + Send + 'static) -> std::io::Result<Self> {
         Self::spawn(Some(dir), Box::new(on_change))
     }
@@ -59,7 +59,7 @@ impl MatrixBackend {
             watch::channel(Arc::new(Snapshot { auth: AuthState::Restoring, ..Default::default() }));
         let (media, media_rx) = media::MediaStore::new();
         let store = media.clone();
-        std::thread::Builder::new().name("rixmax-matrix".into()).stack_size(8 * 1024 * 1024).spawn(
+        std::thread::Builder::new().name("rixmat-matrix".into()).stack_size(8 * 1024 * 1024).spawn(
             move || {
                 let mut actor = Actor { rx, tx, on_change, dir, media: store, media_rx };
                 runtime.block_on(actor.run());
@@ -151,7 +151,7 @@ impl Actor {
             };
             let start = std::time::Instant::now();
             next = self.login(&dir, &secrets, &homeserver, password).await;
-            rixmax_obs::record("sign_in", start.elapsed(), next.is_err());
+            rixmat_obs::record("sign_in", start.elapsed(), next.is_err());
         }
     }
 
@@ -174,7 +174,7 @@ impl Actor {
                 client
                     .matrix_auth()
                     .login_username(username, &password)
-                    .initial_device_display_name("Rixmax")
+                    .initial_device_display_name("Rixmat")
                     .request_refresh_token()
                     .send()
                     .await
@@ -185,9 +185,9 @@ impl Actor {
                 let mut metadata = ClientMetadata::new(
                     ApplicationType::Native,
                     vec![OAuthGrantType::AuthorizationCode { redirect_uris: vec![uri.clone()] }],
-                    Localized::new("https://github.com/oskarrough/rixmax".parse()?, []),
+                    Localized::new("https://github.com/oskarrough/rixmat".parse()?, []),
                 );
-                metadata.client_name = Some(Localized::new("Rixmax".to_owned(), []));
+                metadata.client_name = Some(Localized::new("Rixmat".to_owned(), []));
                 let registration = ClientRegistrationData::new(Raw::new(&metadata)?);
                 let oauth = client.oauth();
                 let data = oauth

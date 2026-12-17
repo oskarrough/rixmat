@@ -1,4 +1,4 @@
-# RIXMAX
+# RIXMAT
 
 A desktop chat app for Matrix.
 
@@ -27,7 +27,7 @@ scripts/dev-server.sh user alice secret123
 
 Make a second one, say `bob`, to invite and chat with yourself.
 
-Start RIXMAX:
+Start RIXMAT:
 
 ```sh
 cargo run
@@ -52,11 +52,11 @@ scripts/dev-server.sh reset    # stop it and delete everything on it
 cargo run
 ```
 
-Leave the Homeserver box as `matrix.org` and click "Sign in in browser". Your browser opens matrix.org's sign-in page. Sign in there, then come back to RIXMAX.
+Leave the Homeserver box as `matrix.org` and click "Sign in in browser". Your browser opens matrix.org's sign-in page. Sign in there, then come back to RIXMAT.
 
-RIXMAX remembers you next time. Click "Sign out" at the top right to forget you.
+RIXMAT remembers you next time. Click "Sign out" at the top right to forget you.
 
-Your sign-in is kept in your computer's password store (Keychain on a Mac, the system keyring on Linux). Messages live in `~/.local/share/rixmax`. Sign out and delete that folder to start fresh. On a computer without a password store, start RIXMAX with `RIXMAX_INSECURE_SESSION_FILE=1` to keep the sign-in in that folder instead.
+Your sign-in is kept in your computer's password store (Keychain on a Mac, the system keyring on Linux). Messages live in `~/.local/share/rixmat`. Sign out and delete that folder to start fresh. On a computer without a password store, start RIXMAT with `RIXMAT_INSECURE_SESSION_FILE=1` to keep the sign-in in that folder instead.
 
 ## Using it
 
@@ -72,15 +72,15 @@ Your sign-in is kept in your computer's password store (Keychain on a Mac, the s
 - Type `/gif cats` and press Enter to pick a GIF. Set `GIPHY_API_KEY` to search Giphy directly.
 - With Debug on, click a message to see the raw event.
 - Press Ctrl-K (⌘K on a Mac), or click "Search" at the top, to jump to a room, space or person, or run an action. Start with `#` for rooms and spaces, `@` for people, `!` for actions. Arrow keys pick, Enter runs, Escape closes.
-- Type `!theme` in it to switch themes. To import one, paste a theme into the box: RIXMAX's own JSON, a Zed theme file, or an Omarchy `colors.toml`. "Copy theme JSON" copies the current one to share.
+- Type `!theme` in it to switch themes. To import one, paste a theme into the box: RIXMAT's own JSON, a Zed theme file, or an Omarchy `colors.toml`. "Copy theme JSON" copies the current one to share.
 
-A theme is three colours per appearance; RIXMAX works out the rest and keeps text readable:
+A theme is three colours per appearance; RIXMAT works out the rest and keeps text readable:
 
 ```json
 {"version":1,"name":"Dusk","dark":{"bg":"#1e1e2e","fg":"#cdd6f4","accent":"#89b4fa"}}
 ```
 
-Add a `"light"` variant beside `"dark"` to follow the system appearance. Your theme and which panels are on are saved in `~/.local/share/rixmax/prefs.json`; `--fake` never saves.
+Add a `"light"` variant beside `"dark"` to follow the system appearance. Your theme and which panels are on are saved in `~/.local/share/rixmat/prefs.json`; `--fake` never saves.
 
 ## Checking a change
 
@@ -95,7 +95,7 @@ This checks the formatting, runs the linter (`unwrap`, `expect` and `dbg!` aren'
 With the server running and both `alice` and `bob` made (password `secret123`):
 
 ```sh
-cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1
+cargo test -p rixmat-sdk --test live_dev_server -- --ignored --test-threads 1
 scripts/dev-server.sh reset
 ```
 

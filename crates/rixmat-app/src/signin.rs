@@ -2,7 +2,7 @@
 
 use crate::theme::Colors;
 use crate::{AppState, field, pill_btn};
-use rixmax_sdk::{Action, AuthState};
+use rixmat_sdk::{Action, AuthState};
 use rune::tok::type_;
 use rune::{El, TextEdit, Tx, col, row, spacer, text};
 

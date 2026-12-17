@@ -1,9 +1,9 @@
 //! What the app remembers between runs: the active theme and which panels are on. Lives in
-//! `$XDG_DATA_HOME/rixmax/prefs.json` beside the session, and only for a live app: fake and
+//! `$XDG_DATA_HOME/rixmat/prefs.json` beside the session, and only for a live app: fake and
 //! headless runs never get a path, so they never read or write it.
 
 use crate::theme::{self, ThemeDoc};
-use rixmax_sdk::Features;
+use rixmat_sdk::Features;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -79,13 +79,13 @@ impl Prefs {
     }
 }
 
-/// `$XDG_DATA_HOME/rixmax/prefs.json`, or `~/.local/share/rixmax/prefs.json`.
+/// `$XDG_DATA_HOME/rixmat/prefs.json`, or `~/.local/share/rixmat/prefs.json`.
 pub fn default_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("rixmax").join("prefs.json"))
+    Some(base.join("rixmat").join("prefs.json"))
 }
 
 /// The saved prefs; defaults when the file is missing, and an error when it can't be read.
@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn saves_and_loads_theme_and_features() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rixmax/prefs.json");
+        let path = dir.path().join("rixmat/prefs.json");
         assert_eq!(load(&path).unwrap(), Prefs::default());
 
         let custom =

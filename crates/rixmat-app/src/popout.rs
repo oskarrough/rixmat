@@ -3,7 +3,7 @@
 //! while the main window moves on, and has a composer of its own.
 
 use crate::{AppState, COMPOSER_H, field, message_row, pill_btn, theme};
-use rixmax_sdk::Action;
+use rixmat_sdk::Action;
 use rune::tok::type_;
 use rune::{
     Cx, El, ScrollSpec, SharedWindowSpec, TextEdit, Tx, WindowHandle, col, hairline, row, spacer, text,
@@ -73,7 +73,7 @@ impl AppState {
         }
         self.popouts.retain(|p| p.key != key);
         self.dispatch(target.pin(true));
-        let title = format!("{} · RIXMAX", self.popout_title(&target));
+        let title = format!("{} · RIXMAT", self.popout_title(&target));
         let spec =
             SharedWindowSpec::new(key.clone(), title, SIZE, view).min_size((320.0, 280.0)).on_close(closed);
         let handle = Some(tx.open_shared_window(spec));

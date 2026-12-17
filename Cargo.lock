@@ -3227,11 +3227,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "rixmax-app"
+name = "rixmat-app"
 version = "0.1.0"
 dependencies = [
- "rixmax-obs",
- "rixmax-sdk",
+ "rixmat-obs",
+ "rixmat-sdk",
  "rune",
  "rune-kit",
  "rune-notify",
@@ -3241,7 +3241,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rixmax-obs"
+name = "rixmat-obs"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -3253,7 +3253,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rixmax-sdk"
+name = "rixmat-sdk"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -3263,7 +3263,7 @@ dependencies = [
  "matrix-sdk-ui",
  "mime",
  "rand 0.10.5",
- "rixmax-obs",
+ "rixmat-obs",
  "serde",
  "serde_json",
  "tempfile",

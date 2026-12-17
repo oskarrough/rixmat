@@ -20,7 +20,7 @@ async fn read(mut socket: TcpStream, state: &str) -> Option<String> {
     BufReader::new((&mut socket).take(16384)).read_line(&mut line).await.ok()?;
     let result = query(&line, state);
     let response = if result.is_some() {
-        "200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to Rixmax to check sign-in."
+        "200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to Rixmat to check sign-in."
     } else {
         "400 Bad Request\r\nConnection: close\r\n\r\n"
     };

@@ -10,7 +10,7 @@ mod signin;
 mod theme;
 
 use gif_picker::GifPicker;
-use rixmax_sdk::{
+use rixmat_sdk::{
     Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
     gif::parse_gif_command,
 };
@@ -92,7 +92,7 @@ impl AppState {
             Ok(saved) => {
                 self.theme = saved.theme();
                 if let Some(flags) = &saved.features {
-                    let want = rixmax_sdk::Features::from(flags);
+                    let want = rixmat_sdk::Features::from(flags);
                     for feature in [
                         Feature::Spaces,
                         Feature::Invites,
@@ -255,7 +255,7 @@ fn account(snap: &Snapshot) -> Option<&str> {
     (snap.auth == AuthState::SignedIn).then_some(snap.user_id.as_str())
 }
 
-fn feature_on(f: &rixmax_sdk::Features, feature: Feature) -> bool {
+fn feature_on(f: &rixmat_sdk::Features, feature: Feature) -> bool {
     match feature {
         Feature::Spaces => f.spaces,
         Feature::Invites => f.invites,
@@ -317,7 +317,7 @@ fn top_bar(s: &AppState, t: Colors) -> El {
         .gap(8.0)
         .center_y()
         .fill(t.card)
-        .child(text("RIXMAX").font(type_::TITLE).color(t.text))
+        .child(text("RIXMAT").font(type_::TITLE).color(t.text))
         .child(text(format!("{} · {}", s.snap.user_id, status)).font(type_::LABEL).color(t.text_secondary))
         .child(spacer())
         .child(
@@ -812,7 +812,7 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
         .child(hairline(t.card_border));
 
     if s.snap.features.debug_inspector
-        && let Some(perf) = rixmax_obs::snapshot()
+        && let Some(perf) = rixmat_obs::snapshot()
     {
         let rss = perf.rss_mb.map_or_else(|| "–".into(), |n| format!("{n:.0}"));
         let threads = perf.threads.map_or_else(|| "–".into(), |n| n.to_string());
@@ -1017,13 +1017,13 @@ fn spec() -> AppSpec<AppState> {
             ("signing-in", |s| {
                 s.dispatch(Action::SignOut);
                 s.snap.auth = AuthState::SigningIn {
-                    auth_url: "https://account.matrix.org/authorize?response_type=code&client_id=01JRIXMAX&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=abc123".into(),
+                    auth_url: "https://account.matrix.org/authorize?response_type=code&client_id=01JRIXMAT&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=abc123".into(),
                 };
             }),
         ],
         on_key: Some(on_key),
         setup: Some(|s, waker| s.images = media::Images::new(waker)),
-        ..AppSpec::new("RIXMAX", (1100.0, 720.0), AppState::default, view)
+        ..AppSpec::new("RIXMAT", (1100.0, 720.0), AppState::default, view)
     }
 }
 
@@ -1042,16 +1042,16 @@ fn main() {
         && let Some(dir) = path.parent()
     {
         let version = env!("CARGO_PKG_VERSION");
-        if let Err(e) = rixmax_obs::init(dir, version) {
+        if let Err(e) = rixmat_obs::init(dir, version) {
             eprintln!("Cannot start local logs: {e}");
         }
-        if let Err(e) = rixmax_obs::install_panic_hook(dir, version) {
+        if let Err(e) = rixmat_obs::install_panic_hook(dir, version) {
             eprintln!("Cannot save crash reports: {e}");
         }
     }
     let app = app.on_frame_encoded(|frame| {
         if let Some(start) = frame.started() {
-            rixmax_obs::record("frame", frame.at().saturating_duration_since(start), false);
+            rixmat_obs::record("frame", frame.at().saturating_duration_since(start), false);
         }
     });
     let handle = app.handle();
@@ -1077,7 +1077,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rixmax_sdk::MessageKind;
+    use rixmat_sdk::MessageKind;
     use rune::{Env, Key, Mods, Runtime};
 
     fn rt() -> Runtime<AppState> {
@@ -1290,7 +1290,7 @@ mod tests {
         assert!(fake.prefs_path.is_none());
 
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("rixmax/prefs.json");
+        let path = dir.path().join("rixmat/prefs.json");
         let mut live = AppState::default().with_prefs(path.clone());
         assert!(!path.exists());
         live.toggle(Feature::Spaces);

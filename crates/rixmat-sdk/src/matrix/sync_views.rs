@@ -195,7 +195,7 @@ impl Views {
                 self.fill_space_ids(state);
                 self.merge(state);
                 self.report_failed_sends(state);
-                rixmax_obs::record("sync", start.elapsed(), false);
+                rixmat_obs::record("sync", start.elapsed(), false);
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
             Update::Failed(message) => state.last_error = Some(message),
@@ -356,7 +356,7 @@ impl Views {
         state.active_thread = None;
         self.open_thread(state).await;
         self.open_timeline(&room_id, state).await;
-        rixmax_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
+        rixmat_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
     }
 
     async fn open_timeline(&mut self, room_id: &str, state: &mut Snapshot) {

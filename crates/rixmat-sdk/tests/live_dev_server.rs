@@ -1,11 +1,11 @@
 //! End-to-end checks against a local dev server. Run with:
 //! `scripts/dev-server.sh start`
 //! `scripts/dev-server.sh user alice secret123 && scripts/dev-server.sh user bob secret123`
-//! `XDG_DATA_HOME=$(mktemp -d) cargo test -p rixmax-sdk --test live_dev_server -- --ignored --test-threads 1`
-//! Sessions go to the system keyring; without one, add `RIXMAX_INSECURE_SESSION_FILE=1`.
+//! `XDG_DATA_HOME=$(mktemp -d) cargo test -p rixmat-sdk --test live_dev_server -- --ignored --test-threads 1`
+//! Sessions go to the system keyring; without one, add `RIXMAT_INSECURE_SESSION_FILE=1`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use rixmax_sdk::{
+use rixmat_sdk::{
     Action, AuthState, Backend, FAKE_GIF, Feature, MatrixBackend, Media, Message, MessageKind, Snapshot,
 };
 use std::{
@@ -71,7 +71,7 @@ impl User {
     fn sign_in(name: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel();
-        let backend = MatrixBackend::with_data_dir(dir.path().join("rixmax"), move || {
+        let backend = MatrixBackend::with_data_dir(dir.path().join("rixmat"), move || {
             let _ = tx.send(());
         })
         .unwrap();

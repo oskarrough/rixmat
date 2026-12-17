@@ -1,7 +1,7 @@
 //! Where the saved session lives: the store passphrase and the OAuth or Matrix
 //! tokens, as one JSON secret. The OS keyring by default (Secret Service on
 //! Linux, Keychain on macOS); a private file only when the user opts in with
-//! `RIXMAX_INSECURE_SESSION_FILE=1`, and never as a silent fallback.
+//! `RIXMAT_INSECURE_SESSION_FILE=1`, and never as a silent fallback.
 
 use anyhow::{Context, Result};
 use std::{
@@ -13,8 +13,8 @@ use tempfile::NamedTempFile;
 
 /// Opts into keeping secrets in a plain file, e.g. on a machine without a
 /// keyring daemon. Off unless set to `1`.
-pub(super) const INSECURE_FILE_ENV: &str = "RIXMAX_INSECURE_SESSION_FILE";
-const SERVICE: &str = "rixmax";
+pub(super) const INSECURE_FILE_ENV: &str = "RIXMAT_INSECURE_SESSION_FILE";
+const SERVICE: &str = "rixmat";
 const FILE: &str = "session.json";
 
 /// One secret slot, for one data directory.

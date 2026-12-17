@@ -1,16 +1,16 @@
 [package]
-name = "rixmax-app"
+name = "rixmat-app"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "rixmax"
+name = "rixmat"
 path = "src/main.rs"
 
 [dependencies]
-rixmax-obs.workspace = true
+rixmat-obs.workspace = true
 rune.workspace = true
-rixmax-sdk.workspace = true
+rixmat-sdk.workspace = true
 rune-kit.workspace = true
 rune-notify.workspace = true
 serde = { version = "1", features = ["derive"] }

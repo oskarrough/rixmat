@@ -36,7 +36,7 @@ impl From<Credentials> for AuthSession {
     }
 }
 
-/// `dir`, or `$XDG_DATA_HOME/rixmax`, created private to this user.
+/// `dir`, or `$XDG_DATA_HOME/rixmat`, created private to this user.
 pub(super) fn data_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
     let dir = match dir {
         Some(dir) => dir,
@@ -45,7 +45,7 @@ pub(super) fn data_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
             .filter(|p| p.is_absolute())
             .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .context("No data directory configured")?
-            .join("rixmax"),
+            .join("rixmat"),
     };
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;

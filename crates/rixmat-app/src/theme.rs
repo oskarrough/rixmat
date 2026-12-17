@@ -110,7 +110,7 @@ pub fn import(text: &str) -> Result<ThemeDoc, String> {
         let value: serde_json::Value =
             serde_json::from_str(trimmed).map_err(|e| format!("Not valid JSON: {e}"))?;
         if value.get("version").is_some() {
-            serde_json::from_value(value).map_err(|e| format!("Not a RIXMAX theme: {e}"))?
+            serde_json::from_value(value).map_err(|e| format!("Not a RIXMAT theme: {e}"))?
         } else {
             from_zed_value(&value)?
         }

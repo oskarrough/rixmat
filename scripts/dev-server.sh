@@ -8,12 +8,12 @@
 #   scripts/dev-server.sh logs     follow its output
 set -euo pipefail
 
-NAME=rixmax-tuwunel
+NAME=rixmat-tuwunel
 IMAGE=ghcr.io/matrix-construct/tuwunel:latest
 PORT=6167
 URL="http://127.0.0.1:$PORT"
-DATA="${RIXMAX_TUWUNEL_DATA:-$(cd "$(dirname "$0")/.." && pwd)/.dev-tuwunel}"
-TOKEN=rixmax-dev
+DATA="${RIXMAT_TUWUNEL_DATA:-$(cd "$(dirname "$0")/.." && pwd)/.dev-tuwunel}"
+TOKEN=rixmat-dev
 
 if command -v podman >/dev/null; then OCI=podman
 elif command -v docker >/dev/null; then OCI=docker
@@ -51,7 +51,7 @@ case "${1:-start}" in
     wait_up
     echo "Matrix server running at $URL"
     echo "Make an account: $0 user alice secret123"
-    echo "Then in RIXMAX: homeserver $URL, \"Use password (local dev)\"."
+    echo "Then in RIXMAT: homeserver $URL, \"Use password (local dev)\"."
     ;;
   user)
     user="${2:?usage: $0 user NAME PASSWORD}"

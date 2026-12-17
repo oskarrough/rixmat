@@ -3,8 +3,8 @@
 
 use crate::theme::Colors;
 use crate::{AppState, pill_btn};
-use rixmax_sdk::gif::{self, GifClient, GifResult};
-use rixmax_sdk::{Action, AuthState};
+use rixmat_sdk::gif::{self, GifClient, GifResult};
+use rixmat_sdk::{Action, AuthState};
 use rune::tok::type_;
 use rune::{El, row, spacer, text};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -49,7 +49,7 @@ impl AppState {
             async move {
                 let start = std::time::Instant::now();
                 let result = GifClient::from_env().search(&q, PICKS, 0).await;
-                rixmax_obs::record("gif_search", start.elapsed(), result.is_err());
+                rixmat_obs::record("gif_search", start.elapsed(), result.is_err());
                 result.map(|r| (q, r))
             },
             move |result| handle.update(move |s: &mut AppState, _| s.gifs_found(id, result)),

@@ -1,10 +1,10 @@
 [package]
-name = "rixmax-sdk"
+name = "rixmat-sdk"
 version.workspace = true
 edition.workspace = true
 
 [dependencies]
-rixmax-obs.workspace = true
+rixmat-obs.workspace = true
 matrix-sdk = { version = "=0.21.0", default-features = false, features = ["bundled-sqlite", "e2e-encryption", "rustls-aws-lc-rs"] }
 matrix-sdk-ui = { version = "=0.21.0", default-features = false }
 tokio = { version = "1", features = ["rt", "sync", "macros", "net", "io-util", "time", "process"] }

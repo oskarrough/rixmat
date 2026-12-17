@@ -278,7 +278,7 @@ impl Verifier {
                 }
                 VerificationRequestState::Transitioned { verification } => match verification.sas() {
                     Some(sas) => flow.attach(sas),
-                    None => return Err("The other device chose a method Rixmax can't do".into()),
+                    None => return Err("The other device chose a method Rixmat can't do".into()),
                 },
                 VerificationRequestState::Done => {
                     self.finish();

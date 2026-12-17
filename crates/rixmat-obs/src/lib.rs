@@ -1,4 +1,4 @@
-//! Local diagnostics. Only `rixmax*` targets are recorded. Use literal labels:
+//! Local diagnostics. Only `rixmat*` targets are recorded. Use literal labels:
 //! `tracing::info!(cat="sync", op="open_room", ms=14.2, msg="room opened")`.
 //! Never put user data, bodies or credentials in labels, thread names or panics.
 //! Free-form tracing messages, Debug values and unlisted fields are discarded.
@@ -128,7 +128,7 @@ impl Visit for Fields {
 }
 impl<S: Subscriber> Layer<S> for Logger {
     fn enabled(&self, meta: &tracing::Metadata<'_>, _: Context<'_, S>) -> bool {
-        meta.is_event() && meta.target().starts_with("rixmax")
+        meta.is_event() && meta.target().starts_with("rixmat")
     }
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
         let meta = event.metadata();

@@ -4,7 +4,7 @@
 
 use crate::theme::{self, Colors, ThemeDoc};
 use crate::{AppState, field};
-use rixmax_sdk::{Action, Feature, Snapshot};
+use rixmat_sdk::{Action, Feature, Snapshot};
 use rune::tok::{radius, type_};
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
 
@@ -277,7 +277,7 @@ impl AppState {
 
 /// The global shortcut: Cmd-K on macOS, Ctrl-K elsewhere, toggles the palette.
 pub fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !ev.is_command('k') || ev.mods.shift || s.snap.auth != rixmax_sdk::AuthState::SignedIn {
+    if !ev.is_command('k') || ev.mods.shift || s.snap.auth != rixmat_sdk::AuthState::SignedIn {
         return false;
     }
     if s.palette.open {
@@ -414,7 +414,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rixmax_sdk::{Backend, FakeBackend};
+    use rixmat_sdk::{Backend, FakeBackend};
 
     fn snap() -> Snapshot {
         FakeBackend::new().snapshot()

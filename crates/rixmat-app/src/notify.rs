@@ -2,7 +2,7 @@
 //! person isn't looking at. Clicking one opens that room and raises the window.
 
 use crate::AppState;
-use rixmax_sdk::{Action, AuthState, Snapshot};
+use rixmat_sdk::{Action, AuthState, Snapshot};
 use rune::AppHandle;
 use rune_notify::Notification;
 use std::collections::HashMap;
@@ -57,7 +57,7 @@ pub fn post(notes: Vec<Notification>) {
     if notes.is_empty() {
         return;
     }
-    let spawned = std::thread::Builder::new().name("rixmax-notify".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("rixmat-notify".into()).spawn(move || {
         for n in &notes {
             rune_notify::post(n);
         }
@@ -92,7 +92,7 @@ pub fn on_click(handle: AppHandle<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rixmax_sdk::Room;
+    use rixmat_sdk::Room;
 
     fn room(id: &str, unread: u32, mentions: u32, is_dm: bool) -> Room {
         Room {

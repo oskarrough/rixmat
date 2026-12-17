@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/rixmax-sdk",
-    "crates/rixmax-app",
-    "crates/rixmax-obs",
+    "crates/rixmat-sdk",
+    "crates/rixmat-app",
+    "crates/rixmat-obs",
 ]
 
 [workspace.package]
@@ -14,8 +14,8 @@ edition = "2024"
 rune = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa", default-features = false, features = ["markdown"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
-rixmax-sdk = { path = "crates/rixmax-sdk" }
-rixmax-obs = { path = "crates/rixmax-obs" }
+rixmat-sdk = { path = "crates/rixmat-sdk" }
+rixmat-obs = { path = "crates/rixmat-obs" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

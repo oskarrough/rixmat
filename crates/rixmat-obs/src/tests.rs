@@ -67,7 +67,7 @@ fn nearest_rank_over_recent_samples() {
 
 #[test]
 fn crash_and_queries() {
-    if let Some(dir) = std::env::var_os("RIXMAX_TEST_CRASH_DIR") {
+    if let Some(dir) = std::env::var_os("RIXMAT_TEST_CRASH_DIR") {
         assert!(snapshot().is_none());
         let logger = init(&dir, "test").unwrap();
         install_panic_hook(dir, "test").unwrap();
@@ -82,7 +82,7 @@ fn crash_and_queries() {
     let dir = tempdir().unwrap();
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "tests::crash_and_queries", "--nocapture"])
-        .env("RIXMAX_TEST_CRASH_DIR", dir.path())
+        .env("RIXMAT_TEST_CRASH_DIR", dir.path())
         .output()
         .unwrap();
     assert!(!child.status.success());
@@ -90,7 +90,7 @@ fn crash_and_queries() {
     let query = |args: &[&str]| -> Value {
         let result = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/logs.sh"))
             .args(args)
-            .env("RIXMAX_OBS_DIR", dir.path())
+            .env("RIXMAT_OBS_DIR", dir.path())
             .output()
             .unwrap();
         assert!(result.status.success());
