@@ -100,11 +100,8 @@ pub fn copy(s: &mut AppState, id: &str, tx: &mut Tx) {
 }
 
 fn stage(zoom: &ImageZoom, pane: [f32; 2], (iw, ih): (f32, f32), picture: El) -> El {
-    // ImageZoom normally caps the fit at natural size. Enlarge small images too.
-    let k = (pane[0] / iw).min(pane[1] / ih).max(1.0);
-
     zoom.set_reduced_motion(true);
-    let (body, fitted) = zoom.measure_in(pane, [0.0; 4], [iw * k, ih * k]);
+    let (body, fitted) = zoom.measure_in(pane, [0.0; 4], [iw, ih]);
     let [x, y, w, h] = zoom.image_base_rect(body, fitted);
     let picture = picture.absolute(x, y).size(w, h).live_offset(zoom.pan_live());
     el().clip_soft(0.0)
@@ -209,23 +206,27 @@ mod tests {
     fn fit_zoom_pan_and_dismiss() {
         let mut rt = gif();
         rt.click("img-m5");
-        let [_, y, w, h] = rect(&rt, "viewer-image").unwrap();
-        assert_eq!(w, 1100.0);
-        assert!(y > 0.0 && h < 720.0 && (w / h - 16.0 / 9.0).abs() < 0.01);
+        let [_, _, w, h] = rect(&rt, "viewer-image").unwrap();
+        assert_eq!((w, h), (240.0, 135.0));
         press(&mut rt, Key::Command('k'), Mods::CMD);
         assert!(!rt.state.palette.open);
         type_text(&mut rt, "+");
         assert!(rect(&rt, "viewer-image").unwrap()[2] > w);
         type_text(&mut rt, "-");
         assert_eq!(rect(&rt, "viewer-image").unwrap()[2], w);
-        rt.wheel_event(rune::WheelEvent::new(0.0, 30.0).at(550.0, 340.0));
+        rt.set_viewport((192.0, 400.0), 2.0);
         rt.frame(0.1);
-        assert!(rect(&rt, "viewer-image").unwrap()[2] > w);
-        rt.pointer_down(400.0, 300.0);
-        rt.pointer_move(460.0, 300.0);
-        rt.pointer_up(460.0, 300.0);
+        let [_, _, fit_w, fit_h] = rect(&rt, "viewer-image").unwrap();
+        assert_eq!((fit_w, fit_h), (192.0, 108.0));
+        rt.wheel_event(rune::WheelEvent::new(0.0, 30.0).at(96.0, 180.0));
+        rt.frame(0.1);
+        assert!(rect(&rt, "viewer-image").unwrap()[2] > fit_w);
+        rt.pointer_down(96.0, 180.0);
+        rt.pointer_move(116.0, 180.0);
+        rt.pointer_up(116.0, 180.0);
         rt.frame(0.1);
         assert!(rt.state.viewers["main"].zoom.offset()[0] > 0.0);
+        rt.set_viewport((1100.0, 720.0), 2.0);
         press(&mut rt, Key::Escape, Mods::NONE);
         assert!(rt.find("viewer-image").is_none());
         rt.click("img-m5");
