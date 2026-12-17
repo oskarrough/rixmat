@@ -2,7 +2,7 @@
 //! with the main window, pins its target in the backend so it stays live
 //! while the main window moves on, and has a composer of its own.
 
-use crate::{AppState, COMPOSER_H, field, message_row, pill_btn, theme};
+use crate::{AppState, composer, composer_input, composer_lines, message_row, pill_btn, theme};
 use rixmat_sdk::Action;
 use rune::tok::type_;
 use rune::{
@@ -131,10 +131,10 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
 /// The popout window's view: whichever popout this window's key names.
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let key = cx.window_key().unwrap_or_default().to_owned();
-    window(s, &key, cx.system_dark())
+    window(s, &key, cx.system_dark(), composer_lines(cx.window_size().1))
 }
 
-pub fn window(s: &AppState, key: &str, dark: bool) -> El {
+pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     let t = theme::resolve(&s.theme, dark);
     let Some(p) = s.popout(key) else {
         return col().w_full().h_full().fill(t.bg).center().child(text("Closed").color(t.text_secondary));
@@ -160,27 +160,14 @@ pub fn window(s: &AppState, key: &str, dark: bool) -> El {
         Target::Room(_) => format!("Message {}", s.popout_title(&p.target)),
         Target::Thread { .. } => "Reply in thread".into(),
     };
-    let composer = row()
-        .key("popout-composer")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            field(&p.draft, "popout-input", "Message", placeholder, t)
-                .grow(1.0)
-                .shrink()
-                .on_edit_opt(move |s: &mut AppState| {
-                    s.popouts.iter_mut().find(|p| p.key == edit_key).map(|p| &mut p.draft)
-                })
-                .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key)),
-        )
-        .child(
-            pill_btn("popout-send", "Send", true, t)
-                .h(COMPOSER_H)
-                .px(14.0)
-                .on_press(move |s: &mut AppState| s.send_popout(&send_key)),
-        );
+    let input = composer_input(&p.draft, "popout-input", "Message", placeholder, t)
+        .on_edit_opt(move |s: &mut AppState| {
+            s.popouts.iter_mut().find(|p| p.key == edit_key).map(|p| &mut p.draft)
+        })
+        .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key));
+    let send =
+        pill_btn("popout-send", "Send", true, t).on_press(move |s: &mut AppState| s.send_popout(&send_key));
+    let composer = composer("popout-composer", input, lines, send, t);
 
     col()
         .key("popout")
@@ -222,7 +209,7 @@ mod tests {
     fn either(s: &AppState, cx: &mut Cx<AppState>) -> El {
         match s.popouts.first() {
             None => main_view(s, cx),
-            Some(p) => window(s, &p.key, true),
+            Some(p) => window(s, &p.key, true, 8),
         }
     }
 
@@ -280,5 +267,12 @@ mod tests {
         rt.state.popouts[0].draft.replace_text("threaded");
         rt.click("popout-send");
         assert_eq!(rt.state.snap.thread_reply_count("m2"), 2);
+
+        rt.click("popout-input");
+        rt.paste("two\nlines");
+        rt.frame(2.0 / 60.0);
+        rt.key(rune::KeyEvent { key: rune::Key::Enter, mods: rune::Mods::NONE });
+        rt.frame(3.0 / 60.0);
+        assert_eq!(rt.state.snap.messages.last().unwrap().body, "two\nlines");
     }
 }

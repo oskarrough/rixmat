@@ -22,9 +22,10 @@ use rixmat_sdk::{
 };
 use rune::tok::{radius, type_};
 use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, Spring, TextEdit, Tx, col,
-    el, hairline, row, spacer, text, text_input,
+    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, Spring, TextEdit, Tx,
+    auto_grow, col, el, hairline, row, spacer, text, text_input,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
 use theme::{Colors, ThemeDoc};
 
@@ -66,8 +67,12 @@ struct AppState {
     backend: Box<dyn Backend>,
     snap: Snapshot,
     signin: signin::SignInForm,
+    /// The open room's draft; the others wait in `drafts` by room ID.
     draft: TextEdit,
+    drafts: HashMap<String, TextEdit>,
+    /// The open thread's draft; the others wait in `thread_drafts` by root event ID.
     thread_draft: TextEdit,
+    thread_drafts: HashMap<String, TextEdit>,
     recovery_key: TextEdit,
     invite: TextEdit,
     /// The room header shows the invite field instead of its Invite button.
@@ -114,7 +119,9 @@ impl AppState {
             backend,
             signin: signin::SignInForm::default(),
             draft: TextEdit::default(),
+            drafts: HashMap::new(),
             thread_draft: TextEdit::default(),
+            thread_drafts: HashMap::new(),
             recovery_key: TextEdit::default(),
             invite: TextEdit::default(),
             inviting: false,
@@ -256,6 +263,13 @@ impl AppState {
         }
         if self.snap.active_room != room_before {
             self.close_invite();
+            swap_draft(&mut self.drafts, &mut self.draft, room_before, self.snap.active_room.as_ref());
+            self.gif_draft_changed(Composer::Main);
+        }
+        if self.snap.active_thread != thread_before {
+            let next = self.snap.active_thread.as_ref();
+            swap_draft(&mut self.thread_drafts, &mut self.thread_draft, thread_before, next);
+            self.gif_draft_changed(Composer::Thread);
         }
         let notes = self.notifier.diff(&self.snap, self.focused);
         if self.handle.is_some() {
@@ -277,6 +291,8 @@ impl AppState {
         ] {
             edit.replace_text("");
         }
+        self.drafts.clear();
+        self.thread_drafts.clear();
         self.creating = false;
         self.inviting = false;
         self.nav_open = false;
@@ -332,6 +348,21 @@ impl AppState {
     }
 }
 
+/// Puts `draft` away under the room or thread just `left` and takes out `next`'s.
+fn swap_draft(
+    store: &mut HashMap<String, TextEdit>,
+    draft: &mut TextEdit,
+    left: Option<String>,
+    next: Option<&String>,
+) {
+    let old = std::mem::replace(draft, next.and_then(|id| store.remove(id)).unwrap_or_default());
+    if let Some(id) = left
+        && !old.text.is_empty()
+    {
+        store.insert(id, old);
+    }
+}
+
 /// Who is signed in, if anyone.
 fn account(snap: &Snapshot) -> Option<&str> {
     (snap.auth == AuthState::SignedIn).then_some(snap.user_id.as_str())
@@ -371,6 +402,48 @@ fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors
         .fill(t.bg)
         .border(1.0, t.card_border)
         .focus_border(t.accent)
+}
+
+/// Most lines a composer grows to before it scrolls: eight, or 40% of the window.
+fn composer_lines(window_h: f32) -> usize {
+    ((window_h * 0.4 / type_::BODY.line_px()) as usize).clamp(1, 8)
+}
+
+/// A message field: Enter sends, Shift-Enter breaks the line. Attach its handlers, then
+/// hand it to [`composer`].
+fn composer_input(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors) -> El {
+    text_input(edit, type_::BODY)
+        .key(key.to_owned())
+        .label(label.to_owned())
+        .placeholder(placeholder, t.text_secondary)
+        .color(t.text)
+        .w_full()
+}
+
+/// The composer row: `input` grows from one line to `lines`, then scrolls inside, and the
+/// `send` button stays level with its last line.
+fn composer(key: &str, input: El, lines: usize, send: El, t: Colors) -> El {
+    let pad_y = (COMPOSER_H - type_::BODY.line_px()) / 2.0;
+    let frame = col()
+        .key(format!("{key}-frame"))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .px(10.0)
+        .py(pad_y)
+        .radius(radius::SM)
+        .fill(t.bg)
+        .border(1.0, t.card_border)
+        .focus_within_ring(1.0, -1.0, t.accent)
+        .child(auto_grow(input, 1, lines).key(format!("{key}-scroll")));
+    row()
+        .key(key.to_owned())
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .items_end()
+        .child(frame)
+        .child(send.h(COMPOSER_H).px(14.0))
 }
 
 fn top_bar(s: &AppState, cols: Columns, t: Colors) -> El {
@@ -729,7 +802,7 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
     Some(status)
 }
 
-fn timeline_pane(s: &AppState, t: Colors) -> El {
+fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
     let mut feed =
@@ -738,29 +811,14 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
         feed = feed.child(message_row(s, m, false, None, t));
     }
 
-    let composer = row()
-        .key("composer")
-        .w_full()
-        .padding(12.0)
-        .gap(8.0)
-        .center_y()
-        .child(
-            field(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t)
-                .grow(1.0)
-                .shrink()
-                .on_edit(|s: &mut AppState| &mut s.draft)
-                .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Main))
-                .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-                    s.gif_key(Composer::Main, ev, tx)
-                })
-                .on_submit(|s: &mut AppState, _| s.send_main()),
-        )
-        .child(
-            pill_btn("send-main", "Send", true, t)
-                .h(COMPOSER_H)
-                .px(14.0)
-                .on_press(|s: &mut AppState| s.send_main()),
-        );
+    let input =
+        composer_input(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t)
+            .on_edit(|s: &mut AppState| &mut s.draft)
+            .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Main))
+            .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Main, ev, tx))
+            .on_submit(|s: &mut AppState, _| s.send_main());
+    let send = pill_btn("send-main", "Send", true, t).on_press(|s: &mut AppState| s.send_main());
+    let composer = composer("composer", input, lines, send, t);
 
     let mut pane = col()
         .key("timeline-pane")
@@ -862,7 +920,7 @@ fn room_header(s: &AppState, title: String, t: Colors) -> El {
 
 /// The open thread: a 300-point column beside the room, or in the room's place when `beside`
 /// doesn't fit, with a Back button where Close was.
-fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
+fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -> El {
     let mut feed =
         col().w_full().gap(10.0).padding(14.0).selection_group(true).selection_copy(menus::transcript);
     for m in s.snap.thread_messages() {
@@ -900,6 +958,14 @@ fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
     if beside {
         header = header.child(close("Close"));
     }
+
+    let input = composer_input(&s.thread_draft, "thread-input", "Thread reply", "Reply in thread".into(), t)
+        .on_edit(|s: &mut AppState| &mut s.thread_draft)
+        .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Thread))
+        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Thread, ev, tx))
+        .on_submit(|s: &mut AppState, _| s.send_thread());
+    let send = pill_btn("send-thread", "Reply", true, t).on_press(|s: &mut AppState| s.send_thread());
+
     let pane = col().key("thread-pane").h_full().min_h(0.0).fill(t.card);
     if beside { pane.w(THREAD_W) } else { pane.grow(1.0).shrink() }
         .child(header)
@@ -914,30 +980,7 @@ fn thread_pane(s: &AppState, beside: bool, t: Colors) -> El {
                 .child(feed),
         )
         .child(hairline(t.card_border))
-        .child(
-            row()
-                .w_full()
-                .padding(12.0)
-                .gap(8.0)
-                .center_y()
-                .child(
-                    field(&s.thread_draft, "thread-input", "Thread reply", "Reply in thread".into(), t)
-                        .grow(1.0)
-                        .shrink()
-                        .on_edit(|s: &mut AppState| &mut s.thread_draft)
-                        .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Thread))
-                        .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
-                            s.gif_key(Composer::Thread, ev, tx)
-                        })
-                        .on_submit(|s: &mut AppState, _| s.send_thread()),
-                )
-                .child(
-                    pill_btn("send-thread", "Reply", true, t)
-                        .h(COMPOSER_H)
-                        .px(14.0)
-                        .on_press(|s: &mut AppState| s.send_thread()),
-                ),
-        )
+        .child(composer("thread-composer", input, lines, send, t))
 }
 
 /// Colour changes (a selected row, a switch): Rune's default is a 0.3 s spring that
@@ -951,7 +994,9 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         return signin::view(s, t);
     }
 
-    let cols = Columns::fit(s, cx.window_size().0);
+    let (width, height) = cx.window_size();
+    let cols = Columns::fit(s, width);
+    let lines = composer_lines(height);
     let mut main = row().w_full().grow(1.0).min_h(0.0);
     if cols.nav {
         main = main.child(space_rail(s, t));
@@ -959,10 +1004,10 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         main = main.child(if cols.room || cols.thread { sidebar } else { sidebar.grow(1.0) });
     }
     if cols.room {
-        main = main.child(timeline_pane(s, t));
+        main = main.child(timeline_pane(s, lines, t));
     }
     if cols.thread {
-        main = main.child(thread_pane(s, cols.thread_beside, t));
+        main = main.child(thread_pane(s, cols.thread_beside, lines, t));
     }
 
     col()
@@ -1044,6 +1089,14 @@ fn spec() -> AppSpec<AppState> {
             ("actions-paper", |s| reaction_scene(s, true, false)),
             ("emoji", |s| reaction_scene(s, false, true)),
             ("emoji-paper", |s| reaction_scene(s, true, true)),
+            ("draft", |s| {
+                s.dispatch(Action::OpenThread(None));
+                if let Some(room_id) = s.snap.active_room.clone() {
+                    let body = "Sent on two lines:\nthe break survives.".into();
+                    s.dispatch(Action::SendMessage { room_id, body, thread_root: None });
+                }
+                s.draft.replace_text("Four lines to check the composer:\nit grows with each one\nand the Send button\nstays level with the last.");
+            }),
             ("debug", |s| {
                 s.toggle_debug();
                 s.dispatch(Action::OpenThread(None));
@@ -1720,6 +1773,144 @@ mod tests {
         assert!(rect(&rt, "timeline-pane").is_none() && rect(&rt, "thread-pane").is_some());
         rt.click("close-thread");
         assert!(rect(&rt, "timeline-pane").is_some());
+    }
+
+    fn frame_h(rt: &Runtime<AppState>, key: &str) -> f32 {
+        rect(rt, &format!("{key}-frame")).unwrap()[3]
+    }
+
+    #[test]
+    fn shift_enter_breaks_the_line_and_enter_sends_every_line() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        let one_line = frame_h(&rt, "composer");
+        assert!((one_line - COMPOSER_H).abs() < 0.5, "one line is {one_line} tall");
+        let before = rt.state.snap.timeline_messages().len();
+        type_text(&mut rt, "first");
+        press(&mut rt, Key::Enter, Mods::SHIFT);
+        type_text(&mut rt, "second");
+        assert_eq!(rt.state.draft.text, "first\nsecond");
+        assert_eq!(rt.state.snap.timeline_messages().len(), before, "Shift-Enter doesn't send");
+        assert!(frame_h(&rt, "composer") > one_line + 10.0, "grows by a line");
+        let send = rect(&rt, "send-main").unwrap();
+        let frame = rect(&rt, "composer-frame").unwrap();
+        assert!((send[1] + send[3] - frame[1] - frame[3]).abs() < 0.5, "Send sits on the bottom edge");
+
+        press(&mut rt, Key::Up, Mods::NONE);
+        type_text(&mut rt, "!");
+        assert_eq!(rt.state.draft.text, "first!\nsecond", "Up moves the caret to the line above");
+
+        press(&mut rt, Key::Enter, Mods::NONE);
+        let sent = rt.state.snap.timeline_messages().last().unwrap().body.clone();
+        assert_eq!(sent, "first!\nsecond");
+        assert!(rt.state.draft.text.is_empty());
+        rt.frame(2.0 / 60.0);
+        assert!((frame_h(&rt, "composer") - one_line).abs() < 0.5, "back to one line");
+
+        rt.paste("  \n \n");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.timeline_messages().len(), before + 1, "blank lines don't send");
+    }
+
+    #[test]
+    fn pasted_lines_stay_and_the_composer_caps_its_growth() {
+        let mut rt = app_rt();
+        let feed = rect(&rt, "feed-scroll").unwrap()[3];
+        rt.click("draft-input");
+        rt.paste("one\ntwo\nthree");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.draft.text, "one\ntwo\nthree");
+        rt.frame(1.0 / 60.0);
+        let three = frame_h(&rt, "composer");
+        assert!(rect(&rt, "feed-scroll").unwrap()[3] < feed, "the timeline makes room");
+
+        rt.paste("\nmore".repeat(20));
+        rt.frame(1.0 / 60.0);
+        let line = type_::BODY.line_px();
+        let capped = frame_h(&rt, "composer");
+        assert!(capped > three && capped <= COMPOSER_H + 7.0 * line + 0.5, "caps at 8 lines, is {capped}");
+
+        // A short window caps it sooner.
+        let mut rt = sized_rt(1100.0, 300.0);
+        rt.click("draft-input");
+        rt.paste("line\n".repeat(20));
+        rt.frame(1.0 / 60.0);
+        let lines = composer_lines(300.0);
+        assert!(lines < 8);
+        assert!(frame_h(&rt, "composer") <= COMPOSER_H + (lines - 1) as f32 * line + 0.5);
+
+        // In the narrow layout the timeline keeps room and Send stays on screen.
+        let mut rt = sized_rt(480.0, 400.0);
+        rt.click("draft-input");
+        rt.paste("line\n".repeat(20));
+        rt.frame(1.0 / 60.0);
+        assert!(frame_h(&rt, "composer") <= 400.0 * 0.4 + 2.0 * COMPOSER_H);
+        assert!(rect(&rt, "feed-scroll").unwrap()[3] > 60.0);
+        let send = rect(&rt, "send-main").unwrap();
+        assert!(send[0] + send[2] <= 480.0 && send[1] + send[3] <= 400.0, "{send:?}");
+    }
+
+    #[test]
+    fn the_thread_composer_takes_lines_too() {
+        let mut rt = app_rt();
+        rt.click("thread-input");
+        type_text(&mut rt, "a");
+        press(&mut rt, Key::Enter, Mods::SHIFT);
+        type_text(&mut rt, "b");
+        assert!(frame_h(&rt, "thread-composer") > COMPOSER_H + 10.0);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        let sent = rt.state.snap.messages.last().unwrap();
+        assert_eq!((sent.body.as_str(), sent.thread_root.is_some()), ("a\nb", true));
+    }
+
+    #[test]
+    fn each_room_keeps_its_own_draft() {
+        let mut rt = rt();
+        rt.click("room-r-general");
+        rt.click("draft-input");
+        rt.paste("for general\nonly");
+        rt.frame(1.0 / 60.0);
+        rt.click("room-r-design");
+        assert!(rt.state.draft.text.is_empty());
+        rt.click("room-r-general");
+        assert_eq!(rt.state.draft.text, "for general\nonly");
+        rt.state.forget_account();
+        assert!(rt.state.drafts.is_empty());
+    }
+
+    #[test]
+    fn each_thread_keeps_its_own_draft() {
+        let mut rt = rt();
+        rt.click("thread-input");
+        rt.paste("on m2");
+        rt.frame(1.0 / 60.0);
+        rt.click("open-thread-m1");
+        assert!(rt.state.thread_draft.text.is_empty());
+        rt.click("open-thread-m2");
+        assert_eq!(rt.state.thread_draft.text, "on m2");
+        rt.click("open-thread-m1");
+        rt.state.forget_account();
+        assert!(rt.state.thread_drafts.is_empty());
+    }
+
+    #[test]
+    fn a_sent_message_shows_and_copies_its_line_breaks() {
+        let mut rt = app_rt();
+        rt.click("draft-input");
+        rt.paste("upper line\nlower line");
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Enter, Mods::NONE);
+        rt.frame(2.0 / 60.0);
+        let body = text_at(&rt, "upper line");
+        assert!(body[3] > 30.0, "two lines tall, not one: {body:?}");
+        let bottom = body[1] + body[3] - 4.0;
+        rt.pointer_down(body[0] + 1.0, body[1] + 4.0);
+        rt.pointer_move(body[0] + body[2] - 1.0, bottom);
+        rt.pointer_up(body[0] + body[2] - 1.0, bottom);
+        rt.frame(3.0 / 60.0);
+        press(&mut rt, Key::Command('c'), Mods::CMD);
+        let copied = rt.take_copy_request().map(|c| c.to_string()).unwrap_or_default();
+        assert!(copied.ends_with("upper line\nlower line"), "{copied:?}");
     }
 
     #[test]

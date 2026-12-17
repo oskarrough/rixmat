@@ -147,8 +147,10 @@ fn markdown(src: &str, t: Colors) -> El {
         }
     });
     // Selectable, but not a selection of its own: the timeline is the one group.
+    // A typed line break is a line break, not CommonMark's space.
     Markdown::new(src)
         .selectable(true)
+        .hard_breaks(true)
         .on_link_tx(|_: &mut AppState, url: &str, tx: &mut rune::Tx| {
             if is_safe_link(url) {
                 let _ = tx.open_url(url);

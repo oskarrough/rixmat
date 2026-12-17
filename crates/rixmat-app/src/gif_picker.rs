@@ -33,11 +33,18 @@ pub enum Composer {
 }
 
 impl Composer {
-    /// The field the popover sits above.
     fn input_key(self) -> &'static str {
         match self {
             Self::Main => "draft-input",
             Self::Thread => "thread-input",
+        }
+    }
+
+    /// The field's frame, which the popover sits above.
+    fn frame_key(self) -> &'static str {
+        match self {
+            Self::Main => "composer-frame",
+            Self::Thread => "thread-composer-frame",
         }
     }
 }
@@ -446,7 +453,7 @@ pub fn popover(s: &AppState, t: Colors) -> Option<El> {
             .border(1.0, t.card_border)
             .shadow(8.0, 24.0, Color::BLACK.alpha(if t.dark { 0.4 } else { 0.15 }))
             .clip_corners([radius::MD; 4])
-            .anchored_fit(p.composer.input_key(), Side::Top, Align::Start, 8.0)
+            .anchored_fit(p.composer.frame_key(), Side::Top, Align::Start, 8.0)
             .child(header)
             .child(hairline(t.card_border))
             .child(
