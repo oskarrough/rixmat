@@ -1,4 +1,5 @@
 pub(crate) mod composer;
+pub(crate) mod feed;
 pub(crate) mod room_header;
 pub(crate) mod sidebar;
 pub(crate) mod thread;
@@ -147,7 +148,7 @@ mod tests {
         rt.click("nav-toggle");
         rt.click("room-r-general");
 
-        rt.click("open-thread-m5");
+        rt.click("open-thread-m9");
         assert!(rect(&rt, "timeline-pane").is_none() && rect(&rt, "thread-pane").is_some());
         rt.click("close-thread");
         assert!(rect(&rt, "timeline-pane").is_some());

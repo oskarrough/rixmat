@@ -37,6 +37,8 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("room", |s| s.dispatch(Action::OpenThread(None))),
     ("rooms", |s| s.nav_open = true),
+    ("feed", |s| feed_scene(s, false)),
+    ("feed-paper", |s| feed_scene(s, true)),
     ("invite", |s| {
         s.dispatch(Action::OpenThread(None));
         s.inviting = true;
@@ -94,6 +96,15 @@ pub(crate) const SCENES: &[Scene] = &[
         };
     }),
 ];
+
+/// The room with its thread closed, hovering a message drawn under an earlier one's header.
+fn feed_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.dispatch(Action::OpenThread(None));
+    rune::scene_hover("msg-m6");
+}
 
 fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {
     if paper {

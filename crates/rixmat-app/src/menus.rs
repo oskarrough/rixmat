@@ -5,10 +5,7 @@
 use crate::state::AppState;
 use crate::{popout, reactions, theme::Colors};
 use rixmat_sdk::Message;
-use rune::{
-    El, PointerPress, PopupEntry, PopupItem, PopupMenu, PopupMenuRequest, SelectionMenuContext,
-    TextSelection, Tx,
-};
+use rune::{El, PointerPress, PopupEntry, PopupItem, PopupMenu, PopupMenuRequest, SelectionMenuContext, Tx};
 use rune_kit::{Kit, Menu, PaletteSeed};
 
 /// What a message menu acts on, captured when the row is built.
@@ -142,20 +139,6 @@ pub fn permalink(room_id: &str, event_id: Option<&str>) -> String {
         link = format!("{link}?via={}", escape(server));
     }
     link
-}
-
-/// A selection across messages copies as a transcript: each sender's name on its own
-/// line above what they said, and a blank line between messages.
-pub fn transcript(sel: &TextSelection) -> Option<String> {
-    let mut out = String::new();
-    for t in sel.texts().iter().filter(|t| !t.text.is_empty()) {
-        let sender = t.key.as_deref().is_some_and(|k| k.starts_with("sender-"));
-        if !out.is_empty() {
-            out.push_str(if sender { "\n\n" } else { "\n" });
-        }
-        out.push_str(&t.text);
-    }
-    Some(out)
 }
 
 /// Where no native menu exists, Rune hands the menu here to draw in its window.

@@ -6,13 +6,13 @@ cargo build --locked -p rixmat-app --bin rixmat
 app=${CARGO_TARGET_DIR:-target}/debug/rixmat
 mkdir -p snaps
 "$app" --snap snaps/default.png
-for scene in room invite settings appearance appearance-paper compact advanced palette paper sas gif files files-paper actions actions-paper emoji emoji-paper debug signin signin-password signin-keyring signing-in; do
+for scene in room feed feed-paper invite settings appearance appearance-paper compact advanced palette paper sas gif files files-paper actions actions-paper emoji emoji-paper debug signin signin-password signin-keyring signing-in; do
   "$app" --snap "snaps/$scene.png" --scene "$scene"
 done
 # Narrow windows: the thread takes the room's place, then the room list hides behind "Rooms".
 for size in 700x500 480x400; do
   "$app" --snap "snaps/default-$size.png" --size "$size"
-  for scene in room rooms gif files files-paper; do
+  for scene in room rooms gif files files-paper feed feed-paper; do
     "$app" --snap "snaps/$scene-$size.png" --scene "$scene" --size "$size"
   done
 done

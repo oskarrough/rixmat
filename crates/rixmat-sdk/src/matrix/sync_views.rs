@@ -114,6 +114,8 @@ struct Live {
     root: Option<String>,
     timeline: Arc<Timeline>,
     messages: Feed<Vec<Message>>,
+    /// The last event the user had read when a room with unread messages was opened.
+    read_up_to: Option<String>,
 }
 
 pub(super) struct Views {
@@ -374,8 +376,19 @@ impl Views {
     async fn live(&self, room_id: &str, root: Option<String>) -> Result<Live> {
         let focus = focus(root.as_deref(), true)?;
         let timeline = build_timeline(&self.client, room_id, focus).await?;
+        // Read before the timeline task marks the room read.
+        let read_up_to = if root.is_none() { self.read_up_to(room_id, &timeline).await } else { None };
         let messages = self.timeline_task(timeline.clone(), room_id.to_owned(), root.clone()).await;
-        Ok(Live { room_id: room_id.to_owned(), root, timeline, messages })
+        Ok(Live { room_id: room_id.to_owned(), root, timeline, messages, read_up_to })
+    }
+
+    async fn read_up_to(&self, room_id: &str, timeline: &Timeline) -> Option<String> {
+        let room = self.client.get_room(&RoomId::parse(room_id).ok()?)?;
+        if room.num_unread_messages() == 0 {
+            return None;
+        }
+        let me = self.client.user_id()?;
+        timeline.latest_user_read_receipt_timeline_event_id(me).await.map(|id| id.to_string())
     }
 
     /// The open timeline that sends into `room_id` (and `thread_root`), or how
@@ -422,6 +435,15 @@ impl Views {
             let latest = live.messages.latest.borrow();
             messages.extend(latest.iter().filter(|m| seen.insert(m.id.clone())).cloned());
         }
+        state.first_unread =
+            self.timeline.as_ref().filter(|live| state.active_room.as_ref() == Some(&live.room_id)).and_then(
+                |live| {
+                    let read = live.read_up_to.as_deref()?;
+                    let latest = live.messages.latest.borrow();
+                    let at = latest.iter().position(|m| m.id == read)?;
+                    latest.iter().skip(at + 1).find(|m| m.sender != state.user_id).map(|m| m.id.clone())
+                },
+            );
         state.messages = messages;
     }
 

@@ -1,28 +1,19 @@
 use super::THREAD_W;
 use super::composer::{composer, composer_input};
-use super::timeline::message_row;
+use super::feed::feed;
 use super::widgets::pill_btn;
 use crate::attachments::Draft;
-use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
 use crate::state::AppState;
-use crate::{menus, popout, theme::Colors};
+use crate::{popout, theme::Colors};
 use rixmat_sdk::Action;
 use rune::{El, KeyEvent, ScrollSpec, Tx, col, hairline, row, spacer, text};
 
 /// The open thread: a 300-point column beside the room, or in the room's place when `beside`
 /// doesn't fit, with a Back button where Close was.
 pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -> El {
-    let mut feed = col()
-        .w_full()
-        .gap(t.feed_gap())
-        .padding(t.feed_pad() - 2.0)
-        .selection_group(true)
-        .selection_copy(menus::transcript);
-    for m in s.snap.thread_messages() {
-        feed = feed.child(message_row(s, m, true, None, t));
-    }
-    let root = s.snap.active_thread.as_deref().and_then(|root| s.snap.messages.iter().find(|m| m.id == root));
+    let feed =
+        feed(s, &s.snap.thread_messages(), true, None, None, t).px(t.feed_pad() - 8.0).py(t.feed_pad() - 6.0);
     let close = |label: &str| {
         pill_btn("close-thread", label, false, t)
             .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None)))
@@ -31,15 +22,8 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
     if !beside {
         header = header.child(close("← Back").help("Back to the room"));
     }
-    header = header
-        .children(root.map(|m| {
-            let name =
-                if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() };
-            avatar::avatar(s, &m.sender, name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t)
-        }))
-        .child(text("Thread").font(t.title()).color(t.text).shrink().truncate())
-        .child(spacer())
-        .child(
+    header =
+        header.child(text("Thread").font(t.title()).color(t.text).shrink().truncate()).child(spacer()).child(
             pill_btn("popout-thread", "Pop out", false, t)
                 .help("Open this thread in its own window")
                 .on_press(|s: &mut AppState, tx: &mut rune::Tx| {

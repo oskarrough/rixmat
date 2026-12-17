@@ -5,7 +5,7 @@
 use crate::attachments::Draft;
 use crate::state::AppState;
 use crate::view::composer::{composer, composer_input, composer_lines};
-use crate::view::timeline::message_row;
+use crate::view::feed::feed;
 use crate::view::widgets::pill_btn;
 use rixmat_sdk::Action;
 use rune::{
@@ -151,15 +151,9 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         Target::Room(room_id) => s.snap.room_messages(room_id),
         Target::Thread { root, .. } => s.snap.thread_of(root),
     };
-    let feed = col()
-        .w_full()
-        .gap(t.feed_gap())
-        .padding(t.feed_pad() - 2.0)
-        .selection_group(true)
-        .selection_copy(crate::menus::transcript)
-        .children(
-            messages.into_iter().map(|m| message_row(s, m, p.target.thread_root().is_some(), Some(key), t)),
-        );
+    let feed = feed(s, &messages, p.target.thread_root().is_some(), Some(key), None, t)
+        .px(t.feed_pad() - 8.0)
+        .py(t.feed_pad() - 6.0);
 
     let send_key = key.to_owned();
     let submit_key = key.to_owned();

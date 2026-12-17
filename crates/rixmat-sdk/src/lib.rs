@@ -5,6 +5,7 @@ pub mod gif;
 mod matrix;
 pub use matrix::MatrixBackend;
 
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{collections::HashMap, sync::Arc};
 
 /// A message's file, as far as the backend has got with it.
@@ -158,6 +159,9 @@ pub struct Snapshot {
     pub active_room: Option<String>,
     pub messages: Vec<Message>,
     pub active_thread: Option<String>,
+    /// The first message in the open room that came after the user last read it, as it stood
+    /// when the room was opened; it stays put while the room is open.
+    pub first_unread: Option<String>,
     /// The last live action that failed, until `Action::DismissError`.
     pub last_error: Option<String>,
 }
@@ -369,7 +373,7 @@ impl FakeBackend {
             ],
             active_space: None,
             rooms: vec![
-                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 2, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
                 Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
                 Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), avatar_url: Some("mxc://fake/avatar-maya".into()), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
                 Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), avatar_url: None, unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
@@ -389,6 +393,7 @@ impl FakeBackend {
                     body: "Sliding Sync keeps room switching instant even with hundreds of rooms.".into(),
                     time: "15:40".into(),
                     thread_root: None,
+                    timestamp_ms: fake_at(1, 15, 40),
                     ..Default::default()
                 },
                 Message {
@@ -401,6 +406,7 @@ impl FakeBackend {
                     time: "15:42".into(),
                     thread_root: None,
                     reactions: vec![Reaction { key: "🎉".into(), count: 2, by_me: false }],
+                    timestamp_ms: fake_at(1, 15, 42),
                     ..Default::default()
                 },
                 Message {
@@ -411,6 +417,7 @@ impl FakeBackend {
                     body: "Yes, use Pop out at the top right.".into(),
                     time: "15:43".into(),
                     thread_root: Some("m2".into()),
+                    timestamp_ms: fake_at(1, 15, 43),
                     ..Default::default()
                 },
                 Message {
@@ -426,6 +433,7 @@ impl FakeBackend {
                         width: Some(240),
                         height: Some(135),
                     },
+                    timestamp_ms: fake_at(0, 9, 12),
                     ..Default::default()
                 },
                 Message {
@@ -437,10 +445,16 @@ impl FakeBackend {
                     body: "Did the new desktop client boot yet?".into(),
                     time: "15:10".into(),
                     thread_root: None,
+                    timestamp_ms: fake_at(0, 8, 50),
                     ..Default::default()
                 },
+                fake_msg("m6", "@kumbel:matrix.org", "Kumbel Nilsen", fake_at(0, 9, 13), "Tagged the release, notes are up."),
+                fake_msg("m7", "@kumbel:matrix.org", "Kumbel Nilsen", fake_at(0, 9, 15), "Popouts and reactions made it in."),
+                fake_msg("m8", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 31), "Trying it on Windows now."),
+                fake_msg("m9", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 32), "Popouts work, and the emoji picker is lovely."),
             ],
             active_thread: Some("m2".into()),
+            first_unread: Some("m8".into()),
             last_error: None,
         };
         let media = HashMap::from([
@@ -451,6 +465,29 @@ impl FakeBackend {
         ]);
         Self { state, next_msg: 10, media }
     }
+}
+
+/// A time on today's UTC date, or `days_ago` days before, so renders keep the same clock.
+fn fake_at(days_ago: u64, hour: u64, minute: u64) -> Option<u64> {
+    const DAY: u64 = 86_400_000;
+    let now = now_ms().unwrap_or(0);
+    Some(now - now % DAY - days_ago * DAY + (hour * 60 + minute) * 60_000)
+}
+
+fn fake_msg(id: &str, sender: &str, name: &str, timestamp_ms: Option<u64>, body: &str) -> Message {
+    Message {
+        id: id.into(),
+        room_id: "r-general".into(),
+        sender: sender.into(),
+        sender_name: name.into(),
+        body: body.into(),
+        timestamp_ms,
+        ..Default::default()
+    }
+}
+
+fn now_ms() -> Option<u64> {
+    SystemTime::now().duration_since(UNIX_EPOCH).ok().and_then(|d| u64::try_from(d.as_millis()).ok())
 }
 
 fn fake_event_json(m: &Message) -> String {
@@ -469,6 +506,23 @@ impl FakeBackend {
     pub fn incoming_verification(&mut self, sender: &str) {
         self.state.verify =
             VerifyState::IncomingRequest { sender: sender.into(), flow_id: "fake-flow".into() };
+    }
+
+    /// Opens `room_id`, marking it read; its unread messages keep a "New" line until it is left.
+    fn open_room(&mut self, room_id: Option<String>) {
+        let unread = room_id
+            .as_ref()
+            .and_then(|id| self.state.rooms.iter_mut().find(|r| &r.id == id))
+            .map_or(0, |room| std::mem::take(&mut room.unread) as usize);
+        let main = room_id.as_deref().map(|id| self.state.room_messages(id)).unwrap_or_default();
+        self.state.first_unread = main
+            .len()
+            .checked_sub(unread)
+            .filter(|_| unread > 0)
+            .and_then(|i| main.get(i))
+            .map(|m| m.id.clone());
+        self.state.active_room = room_id;
+        self.state.active_thread = None;
     }
 
     fn next_id(&mut self) -> String {
@@ -512,17 +566,10 @@ impl Backend for FakeBackend {
                 let visible: Vec<String> =
                     self.state.visible_rooms().into_iter().map(|r| r.id.clone()).collect();
                 if !self.state.active_room.as_ref().is_some_and(|id| visible.contains(id)) {
-                    self.state.active_room = visible.first().cloned();
-                    self.state.active_thread = None;
+                    self.open_room(visible.first().cloned());
                 }
             }
-            Action::SelectRoom(room_id) => {
-                if let Some(room) = self.state.rooms.iter_mut().find(|r| r.id == room_id) {
-                    room.unread = 0;
-                }
-                self.state.active_room = Some(room_id);
-                self.state.active_thread = None;
-            }
+            Action::SelectRoom(room_id) => self.open_room(Some(room_id)),
             Action::OpenThread(root_id) => {
                 self.state.active_thread = root_id;
             }
@@ -542,8 +589,7 @@ impl Backend for FakeBackend {
                         mentions: 0,
                         preview: None,
                     });
-                    self.state.active_room = Some(inv.room_id);
-                    self.state.active_thread = None;
+                    self.open_room(Some(inv.room_id));
                 }
             }
             Action::DeclineInvite(room_id) => {
@@ -563,6 +609,7 @@ impl Backend for FakeBackend {
                     sender_avatar: self.state.user_avatar.clone(),
                     body: trimmed.to_owned(),
                     time: "now".into(),
+                    timestamp_ms: now_ms(),
                     thread_root,
                     ..Default::default()
                 });
@@ -586,6 +633,7 @@ impl Backend for FakeBackend {
                     sender_avatar: self.state.user_avatar.clone(),
                     body,
                     time: "now".into(),
+                    timestamp_ms: now_ms(),
                     thread_root,
                     kind,
                     ..Default::default()
@@ -627,8 +675,7 @@ impl Backend for FakeBackend {
                     mentions: 0,
                     preview: None,
                 });
-                self.state.active_room = Some(id);
-                self.state.active_thread = None;
+                self.open_room(Some(id));
             }
             Action::CreateSpace { name } => {
                 let name = name.trim();

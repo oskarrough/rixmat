@@ -108,7 +108,19 @@ pub fn add_key(m: &Message, in_thread: bool) -> String {
     if in_thread { format!("add-reaction-thread-{}", m.id) } else { format!("add-reaction-{}", m.id) }
 }
 
-pub fn attach(card: El, s: &AppState, m: &Message, in_thread: bool, window: Option<&str>, t: Colors) -> El {
+/// The floating action bar's height: its buttons and padding.
+pub const BAR_H: f32 = 30.0;
+
+/// `bar_top` places the floating bar against the row's top edge.
+pub fn attach(
+    card: El,
+    s: &AppState,
+    m: &Message,
+    in_thread: bool,
+    window: Option<&str>,
+    bar_top: f32,
+    t: Colors,
+) -> El {
     let threads = !in_thread;
     // Distinct anchors for the two copies of a thread root in the main window.
     let suffix = if in_thread { format!("thread-{}", m.id) } else { m.id.clone() };
@@ -121,7 +133,7 @@ pub fn attach(card: El, s: &AppState, m: &Message, in_thread: bool, window: Opti
         .label("Message actions")
         .focus_group()
         .keeps_text_selection()
-        .pin(None, Some(2.0), Some(4.0), None)
+        .pin(None, Some(bar_top), Some(4.0), None)
         .group_opacity(if pinned { 1.0 } else { 0.0 }, 1.0)
         .padding(2.0)
         .items_center()
@@ -251,9 +263,9 @@ mod tests {
         rt.frame(0.0);
         rt.click("close-thread");
         let feed = rect(&rt, "timeline-pane").unwrap();
-        let bar = rect(&rt, "actions-m5").unwrap();
+        let bar = rect(&rt, "actions-m9").unwrap();
         assert!(bar[0] >= feed[0] && bar[0] + bar[2] <= feed[0] + feed[2], "{bar:?} in {feed:?}");
-        rt.click("add-reaction-m5");
+        rt.click("add-reaction-m9");
         rt.frame(1.0 / 60.0);
         let picker = rect(&rt, "emoji-picker").unwrap();
         assert!(picker[1] >= 0.0 && picker[1] + picker[3] <= 400.0, "{picker:?}");

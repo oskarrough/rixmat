@@ -1,22 +1,35 @@
 use super::composer::{composer, composer_input};
+use super::feed::feed;
 use super::room_header::room_header;
 use super::widgets::{error_bar, pill_btn, verification_notice};
 use crate::attachments::Draft;
 use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
 use crate::state::AppState;
+use crate::theme::BASE_TEXT_SIZE;
 use crate::{media, menus, reactions, theme::Colors};
 use rixmat_sdk::Message;
 use rune::tok::radius;
-use rune::{Color, Cursor, El, KeyEvent, ScrollSpec, Tx, col, el, hairline, row, text};
+use rune::{Align, Color, Cursor, El, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, hairline, row, text};
 
-/// One message: sender and time, body (or an image badge), reactions, thread
-/// link, and the raw event when the debug inspector has it open.
-pub(crate) fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Option<&str>, t: Colors) -> El {
+pub(crate) fn sender_name(m: &Message) -> &str {
+    if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() }
+}
+
+/// One message: the sender's avatar in the gutter, name and time, body (or an image),
+/// reactions, thread link, and the raw event when the debug inspector has it open. A
+/// `grouped` message continues the one above: no avatar or name, its time in the gutter on hover.
+pub(crate) fn message_row(
+    s: &AppState,
+    m: &Message,
+    grouped: bool,
+    in_thread: bool,
+    window: Option<&str>,
+    t: Colors,
+) -> El {
     let debug = s.debug_inspector;
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
-    let sender_name =
-        if m.sender_name.is_empty() { avatar::localpart(&m.sender) } else { m.sender_name.as_str() };
+    let sender_name = sender_name(m);
     let mut header = row()
         .w_full()
         // Leave the name and time clear even while the bar floats over this row.
@@ -29,7 +42,6 @@ pub(crate) fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Op
         })
         .gap(8.0)
         .center_y()
-        .child(avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), 22.0, Shape::Person, t))
         .child(
             text(sender_name.to_owned())
                 .key(format!("sender-{}", m.id))
@@ -49,15 +61,41 @@ pub(crate) fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Op
         .child(text(media::clock(m)).font(t.label()).color(t.text_secondary))
         .children(send_status(m, t));
     let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
+    let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
+    let width = if t.compact() { 28.0 } else { 36.0 } * scale;
+    let (top, bottom) =
+        (if grouped { t.message_py() / 2.0 } else { t.feed_gap() / 2.0 }, t.message_py() / 2.0);
+    let line = t.body().line_px() + 2.0;
+    let gutter =
+        if grouped {
+            let time = TextStyle { size: t.label().size - 2.0, ..t.label() };
+            text(media::clock(m))
+                .font(time)
+                .color(t.text_secondary)
+                .group_opacity(0.0, 1.0)
+                .pin(Some(6.0), Some(top + (line - time.line_px()) / 2.0), None, None)
+                .w(width)
+                .align(Align::Center)
+        } else {
+            avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), width, Shape::Person, t)
+                .pin(Some(6.0), Some(top), None, None)
+        };
     let mut card = col()
         .key(format!("msg-{}", m.id))
         .w_full()
-        .gap(t.message_gap())
-        .py(t.message_py())
-        .px(6.0)
+        .gap(t.message_gap() / 2.0)
+        .pt(top)
+        .pb(bottom)
+        .pl(6.0 + width + if t.compact() { 8.0 } else { 10.0 })
+        .pr(6.0)
         .radius(radius::SM)
-        .child(header)
+        .hover_group()
+        .child(gutter)
+        .children((!grouped).then_some(header))
         .child(menu.text(media::body(s, m, t)));
+    if grouped {
+        card = card.children(send_status(m, t));
+    }
     card = menu.row(card);
     if debug {
         let id = m.id.clone();
@@ -74,7 +112,9 @@ pub(crate) fn message_row(s: &AppState, m: &Message, in_thread: bool, window: Op
     if !m.acknowledged() {
         return card;
     }
-    card = reactions::attach(card, s, m, in_thread, window, t);
+    // A one-line message under a header is shorter than the bar; it rises into the row above.
+    let bar_top = if grouped { (top + line + bottom - reactions::BAR_H).min(2.0) } else { 2.0 };
+    card = reactions::attach(card, s, m, in_thread, window, bar_top, t);
 
     if inspected {
         let raw = m.raw_json.clone().unwrap_or_else(|| "No raw event for this message yet.".into());
@@ -108,15 +148,9 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
 pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
-    let mut feed = col()
-        .w_full()
-        .gap(t.feed_gap())
-        .padding(t.feed_pad())
-        .selection_group(true)
-        .selection_copy(menus::transcript);
-    for m in s.snap.timeline_messages() {
-        feed = feed.child(message_row(s, m, false, None, t));
-    }
+    let feed = feed(s, &s.snap.timeline_messages(), false, None, s.snap.first_unread.as_deref(), t)
+        .px(t.feed_pad() - 6.0)
+        .py(t.feed_pad() - 4.0);
 
     let input =
         composer_input(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t)
