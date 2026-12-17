@@ -56,7 +56,7 @@ Leave the Homeserver box as `matrix.org` and click "Sign in in browser". Your br
 
 RIXMAT remembers you next time. Click "Sign out" at the top right to forget you.
 
-Your sign-in is kept in your computer's password store (Keychain on a Mac, the system keyring on Linux). Messages live in `~/.local/share/rixmat`. Sign out and delete that folder to start fresh. On a computer without a password store, start RIXMAT with `RIXMAT_INSECURE_SESSION_FILE=1` to keep the sign-in in that folder instead.
+Your sign-in is kept in Keychain on a Mac or the system keyring on Linux. On WSL, Windows encrypts it with your Windows account (DPAPI). This needs Windows PowerShell under `/mnt/c` and WSL interoperability, but no Linux keyring. Messages live in `~/.local/share/rixmat`. Sign out and delete that folder to start fresh. On a computer without a password store, start RIXMAT with `RIXMAT_INSECURE_SESSION_FILE=1` to keep the sign-in in that folder as plain text.
 
 ## Using it
 

@@ -1,6 +1,6 @@
 //! Where the saved session lives: the store passphrase and the OAuth or Matrix
 //! tokens, as one JSON secret. The OS keyring by default (Secret Service on
-//! Linux, Keychain on macOS); a private file only when the user opts in with
+//! Linux, Keychain on macOS), or Windows DPAPI on WSL. Plain files require
 //! `RIXMAT_INSECURE_SESSION_FILE=1`, and never as a silent fallback.
 
 use anyhow::{Context, Result};
@@ -27,11 +27,18 @@ pub(super) trait SecretStore: Send + Sync {
 
 pub(super) type Secrets = Arc<dyn SecretStore>;
 
-/// The store for `dir`: the keyring, or the file if the user opted in.
+#[cfg(target_os = "linux")]
+mod wsl;
+
+/// Explicit plain-file opt-in takes precedence over platform detection.
 pub(super) fn open(dir: &Path) -> Result<Secrets> {
     if std::env::var_os(INSECURE_FILE_ENV).is_some_and(|v| v == "1") {
         tracing::warn!("{INSECURE_FILE_ENV}=1: keeping the session in a plain file");
         return Ok(Arc::new(FileStore::new(dir)));
+    }
+    #[cfg(target_os = "linux")]
+    if wsl::detected() {
+        return Ok(Arc::new(wsl::Dpapi(FileStore::new(dir))));
     }
     keyring(dir)
 }
