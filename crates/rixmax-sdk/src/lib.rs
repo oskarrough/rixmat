@@ -99,6 +99,24 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Flips a feature and drops selection state that only exists while it is on.
+    pub fn toggle_feature(&mut self, feature: Feature) {
+        let f = &mut self.features;
+        let on = match feature {
+            Feature::Spaces => &mut f.spaces,
+            Feature::Invites => &mut f.invites,
+            Feature::Threads => &mut f.threads,
+            Feature::VerifyBanner => &mut f.verify_banner,
+        };
+        *on = !*on;
+        if !self.features.spaces {
+            self.active_space = None;
+        }
+        if !self.features.threads {
+            self.active_thread = None;
+        }
+    }
+
     pub fn visible_rooms(&self) -> Vec<&Room> {
         self.rooms
             .iter()
@@ -363,26 +381,7 @@ impl Backend for FakeBackend {
                     self.state.verify = VerifyState::Verified;
                 }
             }
-            Action::ToggleFeature(f) => match f {
-                Feature::Spaces => {
-                    self.state.features.spaces = !self.state.features.spaces;
-                    if !self.state.features.spaces {
-                        self.state.active_space = None;
-                    }
-                }
-                Feature::Invites => {
-                    self.state.features.invites = !self.state.features.invites;
-                }
-                Feature::Threads => {
-                    self.state.features.threads = !self.state.features.threads;
-                    if !self.state.features.threads {
-                        self.state.active_thread = None;
-                    }
-                }
-                Feature::VerifyBanner => {
-                    self.state.features.verify_banner = !self.state.features.verify_banner;
-                }
-            },
+            Action::ToggleFeature(f) => self.state.toggle_feature(f),
         }
     }
 }

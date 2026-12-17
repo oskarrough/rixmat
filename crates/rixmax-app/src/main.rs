@@ -1,17 +1,22 @@
 #![forbid(unsafe_code)]
 
-use rixmax_sdk::{Action, Backend, FakeBackend, Feature, Message, Snapshot, VerifyState};
+mod signin;
+
+use rixmax_sdk::{
+    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
+};
 use rune::tok::{self, Theme, radius, type_};
 use rune::{
-    Align, AppSpec, Color, Cursor, Cx, El, ScrollSpec, TextEdit, col, el, hairline, row, spacer, text,
+    Align, App, AppSpec, Color, Cursor, Cx, El, ScrollSpec, TextEdit, col, el, hairline, row, spacer, text,
     text_input,
 };
 
 const COMPOSER_H: f32 = 36.0;
 
 struct AppState {
-    backend: FakeBackend,
+    backend: Box<dyn Backend>,
     snap: Snapshot,
+    signin: signin::SignInForm,
     draft: TextEdit,
     thread_draft: TextEdit,
     recovery_key: TextEdit,
@@ -19,22 +24,34 @@ struct AppState {
 
 impl Default for AppState {
     fn default() -> Self {
-        let backend = FakeBackend::new();
-        let snap = backend.snapshot();
+        Self::new(Box::new(FakeBackend::new()))
+    }
+}
+
+impl AppState {
+    fn new(backend: Box<dyn Backend>) -> Self {
         Self {
+            snap: backend.snapshot(),
             backend,
-            snap,
+            signin: signin::SignInForm::default(),
             draft: TextEdit::default(),
             thread_draft: TextEdit::default(),
             recovery_key: TextEdit::default(),
         }
     }
-}
 
-impl AppState {
+    fn refresh(&mut self) {
+        self.snap = self.backend.snapshot();
+    }
+
     fn dispatch(&mut self, action: Action) {
         self.backend.dispatch(action);
-        self.snap = self.backend.snapshot();
+        self.refresh();
+    }
+
+    fn sign_in_password(&mut self) {
+        let action = self.signin.password_action();
+        self.dispatch(action);
     }
 
     fn send_main(&mut self) {
@@ -141,6 +158,11 @@ fn top_bar(s: &AppState, t: Theme, dark: bool) -> El {
         .child(
             pill_btn("feat-verify", "Verify", f.verify_banner, t, dark)
                 .on_press(|s: &mut AppState| s.dispatch(Action::ToggleFeature(Feature::VerifyBanner))),
+        )
+        .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
+        .child(
+            pill_btn("sign-out", "Sign out", false, t, dark)
+                .on_press(|s: &mut AppState| s.dispatch(Action::SignOut)),
         )
 }
 
@@ -491,6 +513,9 @@ fn thread_pane(s: &AppState, t: Theme, dark: bool) -> El {
 fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
+    if s.snap.auth != AuthState::SignedIn {
+        return signin::view(s, t, dark);
+    }
 
     let mut main = row().w_full().grow(1.0).min_h(0.0);
     if s.snap.features.spaces {
@@ -510,8 +535,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(main)
 }
 
-fn main() {
-    rune::run(AppSpec::<AppState> {
+fn spec() -> AppSpec<AppState> {
+    AppSpec {
         scenes: &[
             ("sas", |s| s.dispatch(Action::StartEmojiVerify)),
             ("minimal", |s| {
@@ -520,9 +545,42 @@ fn main() {
                 s.dispatch(Action::ToggleFeature(Feature::Threads));
                 s.dispatch(Action::ConfirmEmojis);
             }),
+            ("signin", |s| s.dispatch(Action::SignOut)),
+            ("signin-password", |s| {
+                s.dispatch(Action::SignOut);
+                s.signin.use_password = true;
+                s.signin.homeserver.replace_text("http://127.0.0.1:6167");
+                s.snap.auth = AuthState::Failed("Password sign-in failed: Invalid username or password".into());
+            }),
+            ("signing-in", |s| {
+                s.dispatch(Action::SignOut);
+                s.snap.auth = AuthState::SigningIn {
+                    auth_url: "https://account.matrix.org/authorize?response_type=code&client_id=01JRIXMAX&redirect_uri=http%3A%2F%2F127.0.0.1%3A41234%2Fcallback&state=abc123".into(),
+                };
+            }),
         ],
         ..AppSpec::new("RIXMAX", (1100.0, 720.0), AppState::default, view)
-    });
+    }
+}
+
+/// Fake data with `--fake`, and always for headless renders so they never touch the network
+/// or the session on disk.
+fn use_fake() -> bool {
+    rune::is_headless() || rune::extra_args().iter().any(|a| a == "--fake")
+}
+
+fn main() {
+    let app = App::new(spec());
+    if use_fake() {
+        return app.run();
+    }
+    let handle = app.handle();
+    app.init(move || {
+        let backend = MatrixBackend::new(move || handle.update(|s: &mut AppState, _| s.refresh()))
+            .expect("start the Matrix backend thread");
+        AppState::new(Box::new(backend))
+    })
+    .run();
 }
 
 #[cfg(test)]
@@ -579,5 +637,30 @@ mod tests {
         rt.click("send-main");
         assert_eq!(rt.state.snap.timeline_messages().len(), before + 1);
         assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn sign_out_then_sign_in_with_browser_or_password() {
+        let mut rt = rt();
+        rt.click("sign-out");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.snap.auth, AuthState::SignedOut);
+        assert!(rt.find("signin-card").is_some());
+        assert!(rt.find("top-bar").is_none());
+        assert!(rt.find("password-input").is_none());
+
+        rt.click("signin-browser");
+        assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
+
+        rt.click("sign-out");
+        rt.click("toggle-password");
+        rt.frame(1.0 / 60.0);
+        assert!(rt.find("signin-browser").is_none());
+        assert!(rt.find("username-input").is_some());
+        rt.state.signin.username.replace_text("test");
+        rt.state.signin.password.replace_text("hunter2");
+        rt.click("signin-password");
+        assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
+        assert!(rt.state.signin.password.text.is_empty());
     }
 }

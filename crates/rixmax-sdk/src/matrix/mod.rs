@@ -112,7 +112,7 @@ impl Actor {
             };
             self.auth(match result {
                 Ok(()) => AuthState::SignedOut,
-                Err(e) => AuthState::Failed(e.to_string()),
+                Err(e) => AuthState::Failed(format!("{e:#}")),
             });
             next = loop {
                 match self.rx.recv().await {
@@ -142,10 +142,8 @@ impl Actor {
         homeserver: &str,
         password: Option<(String, String)>,
     ) -> Result<Option<Client>> {
-        ensure!(
-            !dir.join("session.json").try_exists()?,
-            "Sign out before replacing the saved session"
-        );
+        // Only reachable while signed out, so any saved session failed to restore:
+        // replace it rather than leave the user unable to sign in again.
         session::clear(dir)?;
         let passphrase = format!(
             "{:032x}{:032x}",
@@ -251,6 +249,7 @@ impl Actor {
                 Some(_)=verification.next()=>(),
                 action=self.rx.recv()=>match action {
                     Some(Action::SignOut)=>break,
+                    Some(Action::ToggleFeature(f))=>state.toggle_feature(f),
                     None=>{sync.stop().await;return Ok(())},
                     _=>(),
                 }
