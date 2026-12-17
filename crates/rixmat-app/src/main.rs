@@ -13,6 +13,7 @@ mod palette;
 mod popout;
 mod prefs;
 mod reactions;
+mod reply_edit;
 mod scenes;
 mod settings;
 mod signin;

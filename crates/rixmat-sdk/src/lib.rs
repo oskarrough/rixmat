@@ -101,7 +101,28 @@ pub enum MessageKind {
         size: Option<u64>,
     },
     Notice,
+    /// Deleted by its sender or a moderator; the row stays as a quiet "Message deleted".
+    Redacted,
     Other,
+}
+
+/// The message a reply answers, as its quoted line shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplyTo {
+    pub event_id: String,
+    /// Both empty while the backend is still fetching the original.
+    pub sender_name: String,
+    pub excerpt: String,
+}
+
+/// A message's first line, cut to fit a one-line quote.
+pub fn excerpt(body: &str) -> String {
+    let line = body.trim().lines().next().unwrap_or_default();
+    let mut out: String = line.chars().take(80).collect();
+    if out.len() < line.len() {
+        out.push('…');
+    }
+    out
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,6 +153,9 @@ pub struct Message {
     pub pending: bool,
     /// Why the send queue gave up on our own message; it never reached the room.
     pub failed: Option<String>,
+    /// Its sender replaced the text since sending it.
+    pub edited: bool,
+    pub reply_to: Option<ReplyTo>,
 }
 
 impl Message {
@@ -255,6 +279,23 @@ pub enum Action {
         event_id: String,
         key: String,
     },
+    /// Sends `body` quoting `in_reply_to`; inside a thread it stays in the thread.
+    Reply {
+        room_id: String,
+        body: String,
+        thread_root: Option<String>,
+        in_reply_to: String,
+    },
+    /// Replaces the text of one of our own messages.
+    Edit {
+        room_id: String,
+        event_id: String,
+        body: String,
+    },
+    Redact {
+        room_id: String,
+        event_id: String,
+    },
     CreateRoom {
         name: String,
         encrypted: bool,
@@ -312,6 +353,9 @@ impl std::fmt::Debug for Action {
             Self::SendMessage { .. } => "SendMessage",
             Self::SendAttachment { .. } => "SendAttachment",
             Self::ToggleReaction { .. } => "ToggleReaction",
+            Self::Reply { .. } => "Reply",
+            Self::Edit { .. } => "Edit",
+            Self::Redact { .. } => "Redact",
             Self::CreateRoom { .. } => "CreateRoom",
             Self::CreateSpace { .. } => "CreateSpace",
             Self::InviteUser { .. } => "InviteUser",
@@ -525,6 +569,19 @@ impl FakeBackend {
         self.state.active_thread = None;
     }
 
+    /// Refreshes the quoted line of every reply to `event_id`.
+    fn requote(&mut self, event_id: &str) {
+        let Some(body) = self.state.messages.iter().find(|m| m.id == event_id).map(|m| excerpt(&m.body))
+        else {
+            return;
+        };
+        for r in self.state.messages.iter_mut().filter_map(|m| m.reply_to.as_mut()) {
+            if r.event_id == event_id {
+                r.excerpt.clone_from(&body);
+            }
+        }
+    }
+
     fn next_id(&mut self) -> String {
         self.next_msg += 1;
         format!("m{}", self.next_msg - 1)
@@ -657,6 +714,49 @@ impl Backend for FakeBackend {
                     }
                     None => m.reactions.push(Reaction { key, count: 1, by_me: true }),
                 }
+            }
+            Action::Reply { room_id, body, thread_root, in_reply_to } => {
+                let Some(original) = self.state.messages.iter().find(|m| m.id == in_reply_to) else {
+                    self.state.last_error = Some("Cannot reply: message not loaded".into());
+                    return;
+                };
+                let reply_to = ReplyTo {
+                    event_id: in_reply_to,
+                    sender_name: original.sender_name.clone(),
+                    excerpt: excerpt(&original.body),
+                };
+                let before = self.state.messages.len();
+                self.dispatch(Action::SendMessage { room_id, body, thread_root });
+                if self.state.messages.len() > before
+                    && let Some(sent) = self.state.messages.last_mut()
+                {
+                    sent.reply_to = Some(reply_to);
+                }
+            }
+            Action::Edit { event_id, body, .. } => {
+                let me = self.state.user_id.clone();
+                let body = body.trim();
+                let Some(m) = self.state.messages.iter_mut().find(|m| m.id == event_id) else {
+                    return;
+                };
+                if body.is_empty() || m.sender != me || m.kind != MessageKind::Text {
+                    self.state.last_error = Some("Cannot edit this message".into());
+                    return;
+                }
+                m.body = body.to_owned();
+                m.edited = true;
+                self.requote(&event_id);
+            }
+            Action::Redact { event_id, .. } => {
+                let Some(m) = self.state.messages.iter_mut().find(|m| m.id == event_id) else {
+                    return;
+                };
+                m.kind = MessageKind::Redacted;
+                m.body = "Message deleted".into();
+                m.reactions.clear();
+                m.edited = false;
+                m.reply_to = None;
+                self.requote(&event_id);
             }
             Action::CreateRoom { name, encrypted, space_id } => {
                 let name = name.trim();
@@ -837,6 +937,47 @@ mod tests {
             panic!("sent an image");
         };
         assert_eq!(fake.media(&mxc_url), Media::Ready(Arc::from(&b"GIF89a"[..])));
+    }
+
+    #[test]
+    fn fake_replies_edits_and_redacts() {
+        let mut fake = FakeBackend::new();
+        fake.dispatch(Action::Reply {
+            room_id: "r-general".into(),
+            body: "agreed".into(),
+            thread_root: None,
+            in_reply_to: "m1".into(),
+        });
+        let reply = fake.snapshot().messages.last().cloned().unwrap();
+        let quote = reply.reply_to.clone().unwrap();
+        assert_eq!((quote.event_id.as_str(), quote.sender_name.as_str()), ("m1", "Kumbel Nilsen"));
+        assert!(quote.excerpt.starts_with("Sliding Sync"));
+
+        let edit = |id: &str, body: &str| Action::Edit {
+            room_id: "r-general".into(),
+            event_id: id.into(),
+            body: body.into(),
+        };
+        fake.dispatch(edit(&reply.id, "  "));
+        assert_eq!(fake.snapshot().messages.last().unwrap().body, "agreed");
+        fake.dispatch(edit("m1", "not mine"));
+        assert!(fake.snapshot().last_error.is_some());
+        fake.dispatch(edit(&reply.id, "agreed, mostly"));
+        let edited = fake.snapshot().messages.last().cloned().unwrap();
+        assert!(edited.edited && edited.body == "agreed, mostly");
+
+        fake.dispatch(Action::Redact { room_id: "r-general".into(), event_id: "m1".into() });
+        let snap = fake.snapshot();
+        assert_eq!(snap.messages[0].kind, MessageKind::Redacted);
+        assert_eq!(snap.messages.last().unwrap().reply_to.as_ref().unwrap().excerpt, "Message deleted");
+    }
+
+    #[test]
+    fn excerpts_keep_the_first_line_and_cut_long_ones() {
+        assert_eq!(excerpt("  one\ntwo"), "one");
+        let long = excerpt(&"é".repeat(100));
+        assert_eq!(long.chars().count(), 81);
+        assert!(long.ends_with('…'));
     }
 
     #[test]

@@ -284,3 +284,74 @@ fn attachments_round_trip_in_plain_and_encrypted_rooms() {
     alice.sign_out();
     bob.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn replies_edits_and_deletes_reach_the_other_side() {
+    let mut alice = User::sign_in("alice");
+    let mut bob = User::sign_in("bob");
+    let name = format!("e2e-edit-{}", std::process::id());
+    alice.act(Action::CreateRoom { name: name.clone(), encrypted: true, space_id: None });
+    let room_id = alice
+        .until("room created", |s| s.active_room_info().is_some_and(|r| r.name == name))
+        .active_room
+        .unwrap();
+    alice.act(Action::InviteUser { room_id: room_id.clone(), user_id: "@bob:localhost".into() });
+    bob.until("invite", |s| s.invites.iter().any(|i| i.room_id == room_id));
+    bob.act(Action::AcceptInvite(room_id.clone()));
+    bob.until("joined", |s| s.active_room.as_ref() == Some(&room_id));
+
+    alice.act(Action::SendMessage {
+        room_id: room_id.clone(),
+        body: "original\nsecond line".into(),
+        thread_root: None,
+    });
+    let snap = bob.until("original", |s| find(s, "original\nsecond line").is_some());
+    let original = find(&snap, "original\nsecond line").unwrap().id.clone();
+    bob.act(Action::Reply {
+        room_id: room_id.clone(),
+        body: "a reply".into(),
+        thread_root: None,
+        in_reply_to: original.clone(),
+    });
+    let snap = alice.until("reply with its quote", |s| {
+        find(s, "a reply").and_then(|m| m.reply_to.as_ref()).is_some_and(|r| r.excerpt == "original")
+    });
+    let quote = find(&snap, "a reply").unwrap().reply_to.clone().unwrap();
+    assert_eq!(quote.event_id, original);
+    assert!(quote.sender_name.starts_with("alice"), "{}", quote.sender_name);
+
+    // A reply inside a thread stays in the thread and quotes the message it answers.
+    alice.act(Action::SendMessage {
+        room_id: room_id.clone(),
+        body: "t1".into(),
+        thread_root: Some(original.clone()),
+    });
+    bob.act(Action::OpenThread(Some(original.clone())));
+    let snap =
+        bob.until("thread", |s| s.thread_messages().iter().any(|m| m.body == "t1" && m.id.starts_with('$')));
+    let t1 = find(&snap, "t1").unwrap().id.clone();
+    bob.act(Action::Reply {
+        room_id: room_id.clone(),
+        body: "t2".into(),
+        thread_root: Some(original.clone()),
+        in_reply_to: t1.clone(),
+    });
+    alice.act(Action::OpenThread(Some(original.clone())));
+    let snap = alice.until("in-thread reply", |s| s.thread_messages().iter().any(|m| m.body == "t2"));
+    let t2 = snap.thread_messages().into_iter().find(|m| m.body == "t2").unwrap().clone();
+    assert_eq!(t2.thread_root.as_deref(), Some(original.as_str()));
+    assert_eq!(t2.reply_to.map(|r| r.event_id), Some(t1));
+    assert!(
+        snap.thread_messages().iter().all(|m| m.body != "t1" || m.reply_to.is_none()),
+        "no fallback quote"
+    );
+
+    alice.act(Action::Edit { room_id: room_id.clone(), event_id: original.clone(), body: "changed".into() });
+    bob.until("edit", |s| s.messages.iter().any(|m| m.id == original && m.body == "changed" && m.edited));
+    alice.act(Action::Redact { room_id: room_id.clone(), event_id: original.clone() });
+    bob.until("deleted", |s| s.messages.iter().any(|m| m.id == original && m.kind == MessageKind::Redacted));
+
+    bob.sign_out();
+    alice.sign_out();
+}

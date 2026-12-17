@@ -5,7 +5,7 @@ use super::widgets::pill_btn;
 use crate::attachments::Draft;
 use crate::gif_picker::Composer;
 use crate::state::AppState;
-use crate::{popout, theme::Colors};
+use crate::{popout, reply_edit, theme::Colors};
 use rixmat_sdk::Action;
 use rune::{El, KeyEvent, ScrollSpec, Tx, col, hairline, row, spacer, text};
 
@@ -43,6 +43,10 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
         .on_edit(|s: &mut AppState| &mut s.thread_draft)
         .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Thread))
         .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Thread, ev, tx))
+        .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+            let surface = s.snap.active_thread.as_deref().map(reply_edit::thread_surface).unwrap_or_default();
+            s.composer_key(&surface, ev, tx)
+        })
         .on_submit(|s: &mut AppState, _| s.send_thread());
     let send = pill_btn("send-thread", "Reply", true, t).on_press(|s: &mut AppState| s.send_thread());
 
@@ -64,6 +68,11 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
                 .child(feed),
         )
         .child(hairline(t.card_border))
+        .children(
+            s.snap.active_thread.as_deref().and_then(|root| {
+                reply_edit::strip(s, &reply_edit::thread_surface(root), "thread-composer", t)
+            }),
+        )
         .children(Draft::Thread.hint(s, t))
         .child(composer(s, Draft::Thread, input, lines, send, t))
 }

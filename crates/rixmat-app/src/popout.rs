@@ -112,12 +112,21 @@ impl AppState {
             return;
         }
         p.draft.replace_text("");
-        let action = Action::SendMessage {
-            room_id: p.target.room_id().to_owned(),
-            body,
-            thread_root: p.target.thread_root().map(str::to_owned),
+        let (room_id, thread_root) =
+            (p.target.room_id().to_owned(), p.target.thread_root().map(str::to_owned));
+        self.send_from(key, room_id, body, thread_root);
+    }
+
+    /// What the popout keyed `key` shows, and whether its composer is empty.
+    pub fn popout_messages(&self, key: &str) -> (Vec<&rixmat_sdk::Message>, bool) {
+        let Some(p) = self.popout(key) else {
+            return (Vec::new(), false);
         };
-        self.dispatch(action);
+        let messages = match &p.target {
+            Target::Room(room_id) => self.snap.room_messages(room_id),
+            Target::Thread { root, .. } => self.snap.thread_of(root),
+        };
+        (messages, p.draft.text.is_empty())
     }
 }
 
@@ -147,10 +156,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     let Some(p) = s.popout(key) else {
         return col().w_full().h_full().fill(t.bg).center().child(text("Closed").color(t.text_secondary));
     };
-    let messages = match &p.target {
-        Target::Room(room_id) => s.snap.room_messages(room_id),
-        Target::Thread { root, .. } => s.snap.thread_of(root),
-    };
+    let (messages, _) = s.popout_messages(key);
     let feed = feed(s, &messages, p.target.thread_root().is_some(), Some(key), None, t)
         .px(t.feed_pad() - 8.0)
         .py(t.feed_pad() - 6.0);
@@ -158,6 +164,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     let send_key = key.to_owned();
     let submit_key = key.to_owned();
     let edit_key = key.to_owned();
+    let key_key = key.to_owned();
     let placeholder = match p.target {
         Target::Room(_) => format!("Message {}", s.popout_title(&p.target)),
         Target::Thread { .. } => "Reply in thread".into(),
@@ -165,6 +172,9 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
     let input = composer_input(&p.draft, "popout-input", "Message", placeholder, t)
         .on_edit_opt(move |s: &mut AppState| {
             s.popouts.iter_mut().find(|p| p.key == edit_key).map(|p| &mut p.draft)
+        })
+        .on_input_key(move |s: &mut AppState, ev: &rune::KeyEvent, tx: &mut Tx| {
+            s.composer_key(&key_key, ev, tx)
         })
         .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key));
     let send =
@@ -198,6 +208,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
                 .child(feed),
         )
         .child(hairline(t.card_border))
+        .children(crate::reply_edit::strip(s, key, "popout-composer", t))
         .children(draft.hint(s, t))
         .child(composer)
         .children(crate::reactions::popover(s, Some(key), t))

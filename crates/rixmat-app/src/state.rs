@@ -2,7 +2,7 @@ use crate::appearance;
 use crate::attachments::{Draft, Files};
 use crate::gif_picker::{Composer, GifPicker};
 use crate::theme::{self, Density, ThemeDoc};
-use crate::{media, notify, palette, popout, prefs, reactions, settings, signin};
+use crate::{media, notify, palette, popout, prefs, reactions, reply_edit, settings, signin};
 use rixmat_sdk::{Action, AuthState, Backend, FakeBackend, Snapshot, gif::parse_gif_command};
 use rune::{AppHandle, TextEdit};
 use std::collections::HashMap;
@@ -32,6 +32,8 @@ pub(crate) struct AppState {
     pub(crate) gifs: GifPicker,
     pub(crate) files: Files,
     pub(crate) emoji: Option<reactions::Picker>,
+    /// Waiting replies, the message being edited and the delete prompt.
+    pub(crate) respond: reply_edit::Respond,
     /// A context menu Rune asked this app to draw, and the window it belongs to.
     pub(crate) menu: Option<(Option<String>, rune::PopupMenuRequest)>,
     /// A failure on this side of the backend, such as a GIF search.
@@ -84,6 +86,7 @@ impl AppState {
             gifs: GifPicker::default(),
             files: Files::default(),
             emoji: None,
+            respond: reply_edit::Respond::default(),
             menu: None,
             error: None,
             handle: None,
@@ -278,6 +281,7 @@ impl AppState {
         self.gifs = GifPicker::default();
         self.files.clear();
         self.emoji = None;
+        self.forget_responses();
         self.menu = None;
         self.error = None;
         self.images.clear();
@@ -310,7 +314,7 @@ impl AppState {
             return self.gif_submit(Composer::Main);
         }
         self.draft.replace_text("");
-        self.dispatch(Action::SendMessage { room_id, body, thread_root: None });
+        self.send_from(&reply_edit::room_surface(&room_id), room_id, body, None);
     }
 
     pub(crate) fn send_thread(&mut self) {
@@ -329,7 +333,7 @@ impl AppState {
             return self.gif_submit(Composer::Thread);
         }
         self.thread_draft.replace_text("");
-        self.dispatch(Action::SendMessage { room_id, body, thread_root: Some(root_id) });
+        self.send_from(&reply_edit::thread_surface(&root_id), room_id, body, Some(root_id));
     }
 }
 

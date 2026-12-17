@@ -5,14 +5,15 @@
 //! copies. Dropping a [`Task`] ends it.
 
 use super::media::MediaStore;
-use crate::{Action, Invite, Message, MessageKind, Reaction, Room, Snapshot, Space};
+use crate::{Action, Invite, Message, MessageKind, Reaction, ReplyTo, Room, Snapshot, Space, excerpt};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, RoomMemberships, RoomState,
     attachment::{AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo},
+    room::edit::EditedContent,
     ruma::{
-        EventId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
+        EventId, OwnedEventId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
         api::client::{
             receipt::create_receipt::v3::ReceiptType,
             room::{
@@ -25,7 +26,10 @@ use matrix_sdk::{
             room::{
                 MediaSource,
                 encryption::RoomEncryptionEventContent,
-                message::{MessageType, RoomMessageEventContent, TextMessageEventContent},
+                message::{
+                    MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+                    TextMessageEventContent,
+                },
             },
             space::{child::SpaceChildEventContent, parent::SpaceParentEventContent},
         },
@@ -40,8 +44,8 @@ use matrix_sdk_ui::{
     room_list_service::filters::{new_filter_any, new_filter_invite, new_filter_joined},
     spaces::SpaceService,
     timeline::{
-        AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt,
-        TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem,
+        AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, InReplyToDetails, MsgLikeKind,
+        RoomExt, TimelineDetails, TimelineEventItemId, TimelineFocus, TimelineItem,
     },
 };
 use std::{collections::HashMap, pin::pin, sync::Arc, time::Duration};
@@ -298,14 +302,51 @@ impl Views {
                     Ok(())
                 });
             }
+            Action::Reply { room_id, body, thread_root, in_reply_to } => {
+                let body = body.trim().to_owned();
+                if body.is_empty() {
+                    return;
+                }
+                let timeline = self.timeline_for(&room_id, thread_root.as_deref());
+                self.spawn(async move |client, _| {
+                    let timeline = timeline.get(&client).await?;
+                    let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+                    timeline.send_reply(content, OwnedEventId::try_from(in_reply_to)?).await?;
+                    Ok(())
+                });
+            }
+            Action::Edit { room_id, event_id, body } => {
+                let body = body.trim().to_owned();
+                if body.is_empty() {
+                    return;
+                }
+                let candidates = self.open_timelines(&room_id);
+                self.spawn(async move |_, _| {
+                    let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
+                    let content = RoomMessageEventContentWithoutRelation::text_plain(body);
+                    for timeline in candidates {
+                        let edit = EditedContent::RoomMessage(content.clone());
+                        if timeline.edit(&id, edit).await.is_ok() {
+                            return Ok(());
+                        }
+                    }
+                    anyhow::bail!("Cannot edit: message is not in an open timeline")
+                });
+            }
+            Action::Redact { room_id, event_id } => {
+                let candidates = self.open_timelines(&room_id);
+                self.spawn(async move |_, _| {
+                    let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
+                    for timeline in candidates {
+                        if timeline.redact(&id, None).await.is_ok() {
+                            return Ok(());
+                        }
+                    }
+                    anyhow::bail!("Cannot delete: message is not in an open timeline")
+                });
+            }
             Action::ToggleReaction { room_id, event_id, key } => {
-                let candidates: Vec<_> = [&self.thread, &self.timeline]
-                    .into_iter()
-                    .flatten()
-                    .chain(self.pinned.values())
-                    .filter(|live| live.room_id == room_id)
-                    .map(|live| live.timeline.clone())
-                    .collect();
+                let candidates = self.open_timelines(&room_id);
                 self.spawn(async move |_, _| {
                     let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
                     for timeline in candidates {
@@ -404,6 +445,17 @@ impl Views {
             Some(live) => Target::Open(live.timeline.clone()),
             None => Target::Build(key.0, key.1),
         }
+    }
+
+    /// Every open timeline of `room_id`: its thread, main line, then popouts.
+    fn open_timelines(&self, room_id: &str) -> Vec<Arc<Timeline>> {
+        [&self.thread, &self.timeline]
+            .into_iter()
+            .flatten()
+            .chain(self.pinned.values())
+            .filter(|live| live.room_id == room_id)
+            .map(|live| live.timeline.clone())
+            .collect()
     }
 
     fn spawn<F>(&self, op: impl FnOnce(Client, mpsc::UnboundedSender<Update>) -> F)
@@ -587,7 +639,9 @@ impl Views {
         let (tx, latest) = Self::publisher(&self.changed, messages(&items, *debug.borrow_and_update()));
         let watch = tokio::spawn(async move {
             let mut stream = pin!(stream);
+            let mut asked = std::collections::HashSet::new();
             loop {
+                fetch_replied_to(&live, &items, &mut asked);
                 if is_main {
                     let _ = live.mark_as_read(ReceiptType::Read).await;
                 }
@@ -730,13 +784,13 @@ fn project(
     let event = item.as_event()?;
     let msglike = event.content().as_msglike()?;
     let id = event_id(event)?;
-    let (body, kind) = match &msglike.kind {
-        MsgLikeKind::Message(m) => (m.body().to_owned(), message_kind(m.msgtype(), media)),
-        MsgLikeKind::Sticker(s) => (s.content().body.clone(), MessageKind::Other),
-        MsgLikeKind::Redacted => ("Message deleted".into(), MessageKind::Other),
-        MsgLikeKind::UnableToDecrypt(_) => ("Unable to decrypt this message".into(), MessageKind::Other),
-        _ => ("Unsupported event".into(), MessageKind::Other),
+    let body = text_of(&msglike.kind);
+    let kind = match &msglike.kind {
+        MsgLikeKind::Message(m) => message_kind(m.msgtype(), media),
+        MsgLikeKind::Redacted => MessageKind::Redacted,
+        _ => MessageKind::Other,
     };
+    let edited = matches!(&msglike.kind, MsgLikeKind::Message(m) if m.is_edited());
     let reactions = event
         .reactions()
         .iter()
@@ -780,7 +834,59 @@ fn project(
             Some(EventSendState::SendingFailed { error, .. }) => Some(error.to_string()),
             _ => None,
         },
+        edited,
+        reply_to: msglike.in_reply_to.as_ref().map(reply_to),
     })
+}
+
+/// Asks the server for the originals of replies whose quote isn't loaded, once per reply.
+fn fetch_replied_to(
+    timeline: &Arc<Timeline>,
+    items: &Vector<Arc<TimelineItem>>,
+    asked: &mut std::collections::HashSet<OwnedEventId>,
+) {
+    for event in items.iter().filter_map(|item| item.as_event()) {
+        let unloaded =
+            event.content().in_reply_to().is_some_and(|r| matches!(r.event, TimelineDetails::Unavailable));
+        if let Some(id) = event.event_id().filter(|_| unloaded)
+            && asked.insert(id.to_owned())
+        {
+            let (timeline, id) = (timeline.clone(), id.to_owned());
+            tokio::spawn(async move {
+                if timeline.fetch_details_for_event(&id).await.is_err() {
+                    tracing::warn!(cat = "matrix", op = "reply", msg = "cannot load replied-to message");
+                }
+            });
+        }
+    }
+}
+
+/// What a reply quotes: who wrote the original and its first line, or a placeholder.
+fn reply_to(details: &InReplyToDetails) -> ReplyTo {
+    let (sender_name, excerpt) = match &details.event {
+        TimelineDetails::Ready(e) => {
+            let name = match &e.sender_profile {
+                TimelineDetails::Ready(p) => p.display_name.as_deref(),
+                _ => None,
+            };
+            let body =
+                e.content.as_msglike().map_or_else(|| "Unsupported event".into(), |m| text_of(&m.kind));
+            (sender_identity(name, false, None, e.sender.as_str()).0, excerpt(&body))
+        }
+        TimelineDetails::Error(_) => (String::new(), "Original message unavailable".into()),
+        _ => (String::new(), String::new()),
+    };
+    ReplyTo { event_id: details.event_id.to_string(), sender_name, excerpt }
+}
+
+fn text_of(kind: &MsgLikeKind) -> String {
+    match kind {
+        MsgLikeKind::Message(m) => m.body().to_owned(),
+        MsgLikeKind::Sticker(s) => s.content().body.clone(),
+        MsgLikeKind::Redacted => "Message deleted".into(),
+        MsgLikeKind::UnableToDecrypt(_) => "Unable to decrypt this message".into(),
+        _ => "Unsupported event".into(),
+    }
 }
 
 fn event_id(event: &EventTimelineItem) -> Option<String> {

@@ -7,7 +7,7 @@ use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
 use crate::state::AppState;
 use crate::theme::BASE_TEXT_SIZE;
-use crate::{media, menus, reactions, theme::Colors};
+use crate::{media, menus, reactions, reply_edit, theme::Colors};
 use rixmat_sdk::Message;
 use rune::tok::radius;
 use rune::{Align, Color, Cursor, El, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, hairline, row, text};
@@ -36,9 +36,9 @@ pub(crate) fn message_row(
         .pr(if !m.acknowledged() {
             0.0
         } else if in_thread {
-            104.0
+            152.0
         } else {
-            150.0
+            204.0
         })
         .gap(8.0)
         .center_y()
@@ -92,7 +92,13 @@ pub(crate) fn message_row(
         .hover_group()
         .child(gutter)
         .children((!grouped).then_some(header))
-        .child(menu.text(media::body(s, m, t)));
+        .child(reply_edit::content(
+            s,
+            m,
+            &reply_edit::surface(m, in_thread, window),
+            menu.text(media::body(s, m, t)),
+            t,
+        ));
     if grouped {
         card = card.children(send_status(m, t));
     }
@@ -157,9 +163,14 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             .on_edit(|s: &mut AppState| &mut s.draft)
             .on_input_change(|s: &mut AppState, _: &mut Tx| s.gif_draft_changed(Composer::Main))
             .on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.gif_key(Composer::Main, ev, tx))
+            .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| {
+                let surface = s.snap.active_room.as_deref().map(reply_edit::room_surface).unwrap_or_default();
+                s.composer_key(&surface, ev, tx)
+            })
             .on_submit(|s: &mut AppState, _| s.send_main());
     let send = pill_btn("send-main", "Send", true, t).on_press(|s: &mut AppState| s.send_main());
     let composer = composer(s, Draft::Room, input, lines, send, t);
+    let surface = s.snap.active_room.as_deref().map(reply_edit::room_surface).unwrap_or_default();
 
     let mut pane = col()
         .key("timeline-pane")
@@ -196,6 +207,7 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             .child(feed),
     )
     .child(hairline(t.card_border))
+    .children(reply_edit::strip(s, &surface, "composer", t))
     .children(Draft::Room.hint(s, t))
     .child(composer)
 }

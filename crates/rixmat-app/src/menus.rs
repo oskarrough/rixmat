@@ -3,7 +3,7 @@
 //! the window it came from draws it.
 
 use crate::state::AppState;
-use crate::{popout, reactions, theme::Colors};
+use crate::{popout, reactions, reply_edit, theme::Colors};
 use rixmat_sdk::Message;
 use rune::{El, PointerPress, PopupEntry, PopupItem, PopupMenu, PopupMenuRequest, SelectionMenuContext, Tx};
 use rune_kit::{Kit, Menu, PaletteSeed};
@@ -18,6 +18,7 @@ pub struct MessageMenu {
     acknowledged: bool,
     window: Option<String>,
     anchor: String,
+    surface: String,
 }
 
 fn items(s: &AppState, m: &MessageMenu) -> PopupMenu {
@@ -27,10 +28,25 @@ fn items(s: &AppState, m: &MessageMenu) -> PopupMenu {
     }
     menu = menu.item(PopupItem::new("copy-message-link", "Copy link to message"));
     menu = menu.separator();
+    let message = s.snap.messages.iter().find(|msg| msg.id == m.id);
+    if message.is_some_and(reply_edit::can_reply) {
+        menu = menu.item(PopupItem::new("reply", "Reply"));
+    }
     if !m.in_thread {
         menu = menu.item(PopupItem::new("reply-in-thread", "Reply in thread"));
     }
     menu = menu.item(PopupItem::new("add-reaction", "Add reaction…"));
+    let edit = message.is_some_and(|msg| reply_edit::can_edit(s, msg));
+    let delete = message.is_some_and(|msg| reply_edit::can_delete(s, msg));
+    if edit || delete {
+        menu = menu.separator();
+    }
+    if edit {
+        menu = menu.item(PopupItem::new("edit", "Edit"));
+    }
+    if delete {
+        menu = menu.item(PopupItem::new("delete", "Delete…"));
+    }
     if s.debug_inspector {
         menu = menu.separator().item(PopupItem::new("view-source", "View source"));
     }
@@ -41,6 +57,9 @@ fn act(s: &mut AppState, m: &MessageMenu, id: &str, tx: &mut Tx) {
     match id {
         "copy-text" => tx.copy(m.body.clone()),
         "copy-message-link" => tx.copy(permalink(&m.room_id, Some(&m.id))),
+        "reply" => s.start_reply(&m.surface, &m.id, tx),
+        "edit" => s.start_edit(&m.surface, &m.id, tx),
+        "delete" => s.ask_delete(&m.surface, &m.id, tx),
         "reply-in-thread" => reactions::reply_in_thread(s, &m.room_id, &m.id, m.window.is_some(), tx),
         "add-reaction" => {
             s.emoji = Some(reactions::Picker::new(&m.id, m.window.as_deref(), &m.anchor));
@@ -60,6 +79,7 @@ impl MessageMenu {
             acknowledged: m.acknowledged(),
             window: window.map(str::to_owned),
             anchor,
+            surface: reply_edit::surface(m, in_thread, window),
         }
     }
 
@@ -178,7 +198,10 @@ mod tests {
     fn right_click_a_message_for_its_menu() {
         let mut rt = app_rt();
         right_click_row(&mut rt, "msg-m1");
-        assert_eq!(menu_ids(&rt), ["copy-text", "copy-message-link", "reply-in-thread", "add-reaction"]);
+        assert_eq!(
+            menu_ids(&rt),
+            ["copy-text", "copy-message-link", "reply", "reply-in-thread", "add-reaction"]
+        );
         pick(&mut rt, "copy-message-link");
         assert!(rt.state.menu.is_none());
         assert_eq!(

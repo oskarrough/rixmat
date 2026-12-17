@@ -1,6 +1,6 @@
 use crate::gif_picker::Composer;
 use crate::state::AppState;
-use crate::{reactions, settings, theme};
+use crate::{reactions, reply_edit, settings, theme};
 use rixmat_sdk::{Action, AuthState};
 
 /// A `--scene` name and how it sets the app up.
@@ -68,6 +68,16 @@ pub(crate) const SCENES: &[Scene] = &[
         }
         s.draft.replace_text("Four lines to check the composer:\nit grows with each one\nand the Send button\nstays level with the last.");
     }),
+    ("reply", |s| respond_scene(s, false)),
+    ("reply-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        respond_scene(s, false);
+    }),
+    ("edit", |s| respond_scene(s, true)),
+    ("edit-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        respond_scene(s, true);
+    }),
     ("debug", |s| {
         s.toggle_debug();
         s.dispatch(Action::OpenThread(None));
@@ -104,6 +114,35 @@ fn feed_scene(s: &mut AppState, paper: bool) {
     }
     s.dispatch(Action::OpenThread(None));
     rune::scene_hover("msg-m6");
+}
+
+/// A reply with its quote, an edited and a deleted message, then a reply waiting in the
+/// composer, or with `editing`, a message open for editing and another asking to be deleted.
+fn respond_scene(s: &mut AppState, editing: bool) {
+    s.dispatch(Action::OpenThread(None));
+    let room_id = "r-general".to_owned();
+    let surface = reply_edit::room_surface(&room_id);
+    let send = |s: &mut AppState, body: &str| {
+        s.dispatch(Action::SendMessage { room_id: room_id.clone(), body: body.into(), thread_root: None });
+        s.snap.messages.last().map(|m| m.id.clone()).unwrap_or_default()
+    };
+    let wrong = send(s, "wrong room, sorry");
+    s.dispatch(Action::Redact { room_id: room_id.clone(), event_id: wrong });
+    s.begin_reply(&surface, "m1");
+    s.send_from(&surface, room_id.clone(), "Even with five hundred, it stays snappy.".into(), None);
+    let typo = send(s, "Pop out works for thraeds too");
+    s.dispatch(Action::Edit {
+        room_id: room_id.clone(),
+        event_id: typo.clone(),
+        body: "Pop out works for threads too.".into(),
+    });
+    if editing {
+        let last = send(s, "Shiping it tonight");
+        s.begin_delete(&surface, &typo);
+        s.begin_edit(&surface, &last);
+    } else {
+        s.begin_reply(&surface, "m5");
+    }
 }
 
 fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {

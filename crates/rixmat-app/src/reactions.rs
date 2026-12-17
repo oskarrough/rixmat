@@ -25,7 +25,7 @@ static THREAD: Icon = Icon {
     body: r#"<path d="M3 17V5q0-2 2-2h10q2 0 2 2v7q0 2-2 2H7zM7 7h6M7 10h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-fn button(key: String, label: &str, t: Colors) -> El {
+pub(crate) fn button(key: String, label: &str, t: Colors) -> El {
     row()
         .key(key)
         .role("button")
@@ -160,6 +160,7 @@ pub fn attach(
     bar = bar.child(
         add_button(m, window, add, pinned, t).w(width).child(icon(&ADD, 17.0).color(t.text_secondary)),
     );
+    bar = bar.children(crate::reply_edit::bar_buttons(s, m, in_thread, window, t));
     if threads {
         bar = bar.child(thread_button(m, window.is_some(), 0, t));
     }
