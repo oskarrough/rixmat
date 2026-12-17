@@ -60,6 +60,7 @@ pub(crate) struct AppState {
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
     pub(crate) prefs_path: Option<PathBuf>,
     pub(crate) images: media::Images,
+    pub(crate) viewers: HashMap<String, crate::viewer::Viewer>,
     pub(crate) popouts: Vec<popout::Popout>,
     pub(crate) notifier: notify::Notifier,
     /// Whether the window has focus, so the open room doesn't notify.
@@ -113,6 +114,7 @@ impl AppState {
             presence: crate::presence::Presence::default(),
             prefs_path: None,
             images: media::Images::default(),
+            viewers: HashMap::new(),
             popouts: Vec::new(),
             notifier: notify::Notifier::default(),
             focused: true,
@@ -286,6 +288,7 @@ impl AppState {
             swap_draft(&mut self.thread_drafts, &mut self.thread_draft, thread_before, next);
             self.gif_draft_changed(Composer::Thread);
         }
+        self.viewers.retain(|_, v| v.message(&self.snap).is_some());
         self.finish_saves();
         let notes = self.notifier.diff(&self.snap, self.focused);
         if self.handle.is_some() {
@@ -323,6 +326,7 @@ impl AppState {
         self.menu = None;
         self.error = None;
         self.images.clear();
+        self.viewers.clear();
         self.notifier = notify::Notifier::default();
         self.presence = crate::presence::Presence::default();
         self.popouts.drain(..).for_each(popout::Popout::close);

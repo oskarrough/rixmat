@@ -24,7 +24,7 @@ pub(crate) struct Files {
     hovering: Option<String>,
     saves: Vec<(String, PathBuf)>,
     next_id: u64,
-    session: u64,
+    pub(crate) session: u64,
 }
 
 struct Staged {
@@ -395,6 +395,10 @@ impl AppState {
     }
 }
 
+fn safe_name(name: &str) -> &str {
+    name.rsplit(['/', '\\']).next().filter(|n| !n.is_empty() && *n != "." && *n != "..").unwrap_or("file")
+}
+
 pub(crate) fn file_row(
     s: &AppState,
     m: &rixmat_sdk::Message,
@@ -403,12 +407,7 @@ pub(crate) fn file_row(
     size: Option<u64>,
     t: Colors,
 ) -> El {
-    let filename = name
-        .rsplit(['/', '\\'])
-        .next()
-        .filter(|n| !n.is_empty() && *n != "." && *n != "..")
-        .unwrap_or("file")
-        .to_owned();
+    let filename = name.to_owned();
     let saving = s.files.saves.iter().any(|(u, _)| u == url);
     let url = url.to_owned();
     let size = size.map(size_label).unwrap_or_default();
@@ -426,33 +425,14 @@ pub(crate) fn file_row(
     if m.acknowledged() && !saving {
         tile = tile
             .child(text("Save").font(t.label()).color(t.accent))
-            .label(format!("Save {filename}"))
+            .label(format!("Save {}", safe_name(&filename)))
             .focusable(true)
             .press_on_return()
             .cursor(Cursor::Pointer)
             .hover_fill(t.hover)
             .press_fill(t.press)
             .on_press(move |s: &mut AppState, tx: &mut Tx| {
-                let session = s.files.session;
-                let url = url.clone();
-                let options = FileDialogOptions {
-                    title: "Save file".into(),
-                    file_name: Some(filename.clone()),
-                    ..Default::default()
-                };
-                tx.save_file(options, move |s: &mut AppState, result, _| {
-                    if s.files.session != session {
-                        return;
-                    }
-                    match result {
-                        Ok(Some(path)) => {
-                            s.files.saves.push((url, path));
-                            s.finish_saves();
-                        }
-                        Ok(None) => (),
-                        Err(e) => s.error = Some(format!("Cannot open save dialog: {e}")),
-                    }
-                });
+                s.save_file(&url, &filename, tx);
             });
     } else if saving {
         tile = tile.child(text("Saving…").font(t.label()).color(t.text_secondary));
@@ -464,6 +444,29 @@ pub(crate) fn file_row(
 }
 
 impl AppState {
+    pub fn save_file(&self, url: &str, filename: &str, tx: &mut Tx) {
+        let session = self.files.session;
+        let url = url.to_owned();
+        let options = FileDialogOptions {
+            title: "Save file".into(),
+            file_name: Some(safe_name(filename).to_owned()),
+            ..Default::default()
+        };
+        tx.save_file(options, move |s: &mut AppState, result, _| {
+            if s.files.session != session {
+                return;
+            }
+            match result {
+                Ok(Some(path)) => {
+                    s.files.saves.push((url, path));
+                    s.finish_saves();
+                }
+                Ok(None) => (),
+                Err(e) => s.error = Some(format!("Cannot open save dialog: {e}")),
+            }
+        });
+    }
+
     pub fn finish_saves(&mut self) {
         let session = self.files.session;
         self.files.saves.retain(|(url, path)| {

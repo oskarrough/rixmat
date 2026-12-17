@@ -101,6 +101,7 @@ pub enum MessageKind {
     Text,
     Image {
         mxc_url: String,
+        filename: String,
         mime: Option<String>,
         width: Option<u32>,
         height: Option<u32>,
@@ -524,6 +525,7 @@ impl FakeBackend {
                     time: "15:45".into(),
                     kind: MessageKind::Image {
                         mxc_url: "mxc://fake/ship-it".into(),
+                        filename: "ship-it.gif".into(),
                         mime: Some("image/gif".into()),
                         width: Some(240),
                         height: Some(135),
@@ -769,7 +771,13 @@ impl Backend for FakeBackend {
                 let size = Some(bytes.len() as u64);
                 self.media.insert(mxc_url.clone(), Arc::from(bytes));
                 let kind = if mime.starts_with("image/") {
-                    MessageKind::Image { mxc_url, mime: Some(mime), width, height }
+                    MessageKind::Image {
+                        mxc_url,
+                        filename: filename.clone(),
+                        mime: Some(mime),
+                        width,
+                        height,
+                    }
                 } else {
                     MessageKind::File { mxc_url, filename: filename.clone(), size }
                 };

@@ -23,6 +23,7 @@ mod state;
 mod test_support;
 mod theme;
 mod view;
+mod viewer;
 
 use keys::on_key;
 use rixmat_sdk::{AuthState, FakeBackend, MatrixBackend};

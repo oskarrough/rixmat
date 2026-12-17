@@ -103,6 +103,9 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))
         .children(settings::overlay(s, t));
+    if let Some(viewer) = crate::viewer::overlay(s, cx, t) {
+        return root.child(viewer);
+    }
     if s.settings.is_some() || s.palette.open || (!cols.room && (!cols.thread || s.members.open)) {
         return root;
     }

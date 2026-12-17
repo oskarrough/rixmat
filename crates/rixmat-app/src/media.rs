@@ -89,14 +89,18 @@ fn inline_image(
 ) -> El {
     let image = s.images.get(s.backend.as_ref(), mxc_url);
     let decoded = image.as_ref().ok().and_then(Option::as_ref);
-    let natural = decoded.and_then(Image::size).map(|[w, h]| (w as f32, h as f32)).or(match declared {
-        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
-        _ => None,
-    });
-    let (w, h) = natural.map_or(PLACEHOLDER, fit);
+    let (w, h) = dimensions(decoded, declared).map_or(PLACEHOLDER, fit);
+    let id = m.id.clone();
     let frame = el()
         .key(format!("img-{}", m.id))
-        .role("img")
+        .role("button")
+        .focusable(true)
+        .press_on_return()
+        .cursor(rune::Cursor::Pointer)
+        .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+            tx.instant();
+            s.open_image(tx.window_key(), &id);
+        })
         .label(m.body.clone())
         .w(w)
         .h(h)
@@ -116,6 +120,16 @@ fn inline_image(
 
 fn alt(label: &str, t: Colors) -> El {
     text(label.to_owned()).font(t.label()).color(t.text_secondary).truncate().px(10.0)
+}
+
+pub(crate) fn dimensions(
+    decoded: Option<&Image>,
+    declared: (Option<u32>, Option<u32>),
+) -> Option<(f32, f32)> {
+    decoded.and_then(Image::size).map(|[w, h]| (w as f32, h as f32)).or(match declared {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
+        _ => None,
+    })
 }
 
 /// Scales `(w, h)` down to fit the inline box, never up.

@@ -4,7 +4,11 @@ use rixmat_sdk::AuthState;
 use rune::{KeyEvent, Tx};
 
 pub(crate) fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.snap.auth != AuthState::SignedIn || s.settings.is_some() || ev.mods.shift {
+    if s.snap.auth != AuthState::SignedIn
+        || s.settings.is_some()
+        || ev.mods.shift
+        || s.viewers.contains_key(tx.window_key().unwrap_or("main"))
+    {
         return false;
     }
     if ev.is_command(',') {

@@ -58,6 +58,11 @@ pub(crate) const SCENES: &[Scene] = &[
         s.gif_draft_changed(Composer::Main);
         s.gifs.select(5);
     }),
+    ("viewer", viewer),
+    ("viewer-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        viewer(s);
+    }),
     ("files", files),
     ("files-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
@@ -199,6 +204,11 @@ fn reaction_scene(s: &mut AppState, paper: bool, picker: bool) {
     } else {
         rune::scene_hover(format!("msg-{id}"));
     }
+}
+
+fn viewer(s: &mut AppState) {
+    s.dispatch(Action::OpenThread(None));
+    s.open_image(None, "m5");
 }
 
 fn files(s: &mut AppState) {

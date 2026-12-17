@@ -135,6 +135,7 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
     let Some(key) = tx.window_key().map(str::to_owned) else {
         return;
     };
+    s.viewers.remove(&key);
     if s.emoji.as_ref().is_some_and(|p| p.in_window(Some(&key))) {
         s.emoji = None;
     }
@@ -146,10 +147,12 @@ fn closed(s: &mut AppState, tx: &mut Tx) {
 }
 
 /// The popout window's view: whichever popout this window's key names.
-fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let key = cx.window_key().unwrap_or_default().to_owned();
     let dark = cx.system_dark();
-    window(s, &key, dark, composer_lines(cx.window_size().1, s.colors(dark)))
+    let t = s.colors(dark);
+    let root = window(s, &key, dark, composer_lines(cx.window_size().1, t));
+    root.children(crate::viewer::overlay(s, cx, t))
 }
 
 pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {

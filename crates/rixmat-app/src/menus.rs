@@ -22,13 +22,20 @@ pub struct MessageMenu {
 }
 
 fn items(s: &AppState, m: &MessageMenu) -> PopupMenu {
-    let mut menu = PopupMenu::new().item(PopupItem::new("copy-text", "Copy text"));
+    let message = s.snap.messages.iter().find(|msg| msg.id == m.id);
+    let mut menu = PopupMenu::new();
+    if message.is_some_and(|msg| matches!(msg.kind, rixmat_sdk::MessageKind::Image { .. })) {
+        menu = menu
+            .item(PopupItem::new("save-image", "Save image"))
+            .item(PopupItem::new("copy-image", "Copy image"))
+            .separator();
+    }
+    menu = menu.item(PopupItem::new("copy-text", "Copy text"));
     if !m.acknowledged {
         return menu;
     }
     menu = menu.item(PopupItem::new("copy-message-link", "Copy link to message"));
     menu = menu.separator();
-    let message = s.snap.messages.iter().find(|msg| msg.id == m.id);
     if message.is_some_and(reply_edit::can_reply) {
         menu = menu.item(PopupItem::new("reply", "Reply"));
     }
@@ -55,6 +62,8 @@ fn items(s: &AppState, m: &MessageMenu) -> PopupMenu {
 
 fn act(s: &mut AppState, m: &MessageMenu, id: &str, tx: &mut Tx) {
     match id {
+        "save-image" => crate::viewer::save(s, &m.id, tx),
+        "copy-image" => crate::viewer::copy(s, &m.id, tx),
         "copy-text" => tx.copy(m.body.clone()),
         "copy-message-link" => tx.copy(permalink(&m.room_id, Some(&m.id))),
         "reply" => s.start_reply(&m.surface, &m.id, tx),

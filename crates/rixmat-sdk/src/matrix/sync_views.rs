@@ -1111,6 +1111,7 @@ fn message_kind(msgtype: &MessageType, media: &MediaStore) -> MessageKind {
             let info = image.info.as_deref();
             MessageKind::Image {
                 mxc_url: media.note(&image.source),
+                filename: image.filename().to_owned(),
                 mime: info.and_then(|i| i.mimetype.clone()),
                 width: info.and_then(|i| i.width).and_then(to_u32),
                 height: info.and_then(|i| i.height).and_then(to_u32),

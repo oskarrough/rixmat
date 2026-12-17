@@ -265,7 +265,10 @@ fn attachments_round_trip_in_plain_and_encrypted_rooms() {
                 bob.until("attachment", |s| find(s, body).is_some_and(|m| m.thread_root == thread_root));
             let msg = find(&snap, body).unwrap();
             let url = match &msg.kind {
-                MessageKind::Image { mxc_url, .. } if mime == "image/gif" => mxc_url,
+                MessageKind::Image { mxc_url, filename: name, .. } if mime == "image/gif" => {
+                    assert_eq!(name, filename);
+                    mxc_url
+                }
                 MessageKind::File { mxc_url, filename: name, size } => {
                     assert_eq!(name, filename);
                     assert_eq!(*size, Some(bytes.len() as u64));
