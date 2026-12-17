@@ -5,7 +5,7 @@
 //! copies. Dropping a [`Task`] ends it.
 
 use super::media::MediaStore;
-use crate::{Action, Feature, Invite, Message, MessageKind, Reaction, Room, Snapshot, Space};
+use crate::{Action, Invite, Message, MessageKind, Reaction, Room, Snapshot, Space};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -36,7 +36,7 @@ use matrix_sdk::{
 use matrix_sdk_ui::{
     RoomListService, Timeline,
     eyeball_im::Vector,
-    room_list_service::filters::{BoxedFilterFn, new_filter_any, new_filter_invite, new_filter_joined},
+    room_list_service::filters::{new_filter_any, new_filter_invite, new_filter_joined},
     spaces::SpaceService,
     timeline::{
         AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt,
@@ -112,14 +112,13 @@ struct Live {
 
 pub(super) struct Views {
     client: Client,
-    room_list: Arc<RoomListService>,
     /// One-off events from spawned actions; feeds go through `changed`.
     tx: mpsc::UnboundedSender<Update>,
     rx: mpsc::UnboundedReceiver<Update>,
     changed: Arc<Notify>,
     debug: watch::Sender<bool>,
-    rooms: Option<Feed<RoomList>>,
-    spaces: Option<Feed<SpaceGraph>>,
+    rooms: Feed<RoomList>,
+    spaces: Feed<SpaceGraph>,
     timeline: Option<Live>,
     thread: Option<Live>,
     /// Rooms and threads a popout keeps open.
@@ -138,27 +137,22 @@ impl Views {
         state: &Snapshot,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut views = Self {
+        let changed = Arc::new(Notify::new());
+        Self {
+            rooms: Self::rooms_task(room_list, &changed),
+            spaces: Self::spaces_task(client.clone(), &changed),
             client,
-            room_list,
             tx,
             rx,
-            changed: Arc::new(Notify::new()),
-            debug: watch::Sender::new(state.features.debug_inspector),
-            rooms: None,
-            spaces: None,
+            changed,
+            debug: watch::Sender::new(state.debug_inspector),
             timeline: None,
             thread: None,
             pinned: HashMap::new(),
             media,
             parents: HashMap::new(),
             reported: std::collections::HashSet::new(),
-        };
-        views.rooms = Some(views.rooms_task(state.features.invites));
-        if state.features.spaces {
-            views.spaces = Some(views.spaces_task());
         }
-        views
     }
 
     pub(super) async fn next(&mut self) -> Update {
@@ -169,22 +163,20 @@ impl Views {
         }
     }
 
-    fn publisher<T>(&self, initial: T) -> (Publisher<T>, watch::Receiver<T>) {
+    fn publisher<T>(changed: &Arc<Notify>, initial: T) -> (Publisher<T>, watch::Receiver<T>) {
         let (tx, latest) = watch::channel(initial);
-        (Publisher { tx, changed: self.changed.clone() }, latest)
+        (Publisher { tx, changed: changed.clone() }, latest)
     }
 
     pub(super) async fn apply(&mut self, update: Update, state: &mut Snapshot) {
         match update {
             Update::Changed => {
                 let start = std::time::Instant::now();
-                if let Some((rooms, invites)) = self.rooms.as_mut().and_then(Feed::fresh) {
+                if let Some((rooms, invites)) = self.rooms.fresh() {
                     state.rooms = rooms;
-                    state.invites = if state.features.invites { invites } else { Vec::new() };
+                    state.invites = invites;
                 }
-                if let Some((spaces, parents)) = self.spaces.as_mut().and_then(Feed::fresh)
-                    && state.features.spaces
-                {
+                if let Some((spaces, parents)) = self.spaces.fresh() {
                     state.spaces = spaces;
                     self.parents = parents;
                     if state.active_space.as_ref().is_some_and(|id| !state.spaces.iter().any(|s| &s.id == id))
@@ -204,16 +196,16 @@ impl Views {
 
     pub(super) async fn dispatch(&mut self, action: Action, state: &mut Snapshot) {
         match action {
-            Action::SelectSpace(space_id) => {
-                if state.features.spaces || space_id.is_none() {
-                    state.active_space = space_id;
-                }
+            Action::SetDebugInspector(on) => {
+                state.debug_inspector = on;
+                self.debug.send_replace(on);
             }
+            Action::SelectSpace(space_id) => state.active_space = space_id,
             Action::SelectRoom(room_id) => self.select_room(room_id, state).await,
             Action::OpenThread(root) => {
                 // A local echo's transaction ID can't root a thread until the server acknowledges it.
                 let acknowledged = root.as_deref().is_none_or(|root| EventId::parse(root).is_ok());
-                if acknowledged && (root.is_none() || state.features.threads) {
+                if acknowledged {
                     state.active_thread = root;
                     self.open_thread(state).await;
                 }
@@ -224,7 +216,7 @@ impl Views {
                     self.pinned.remove(&key);
                     self.merge(state);
                 } else if !self.pinned.contains_key(&key) {
-                    match self.live(&key.0, key.1.clone(), state.features.threads).await {
+                    match self.live(&key.0, key.1.clone()).await {
                         Ok(live) => {
                             self.pinned.insert(key, live);
                             self.merge(state);
@@ -318,39 +310,6 @@ impl Views {
         }
     }
 
-    /// Follows a feature that `Snapshot::toggle_feature` just flipped.
-    pub(super) async fn toggled(&mut self, feature: Feature, state: &mut Snapshot) {
-        let f = &state.features;
-        match feature {
-            Feature::Spaces if f.spaces => self.spaces = Some(self.spaces_task()),
-            Feature::Spaces => {
-                self.spaces = None;
-                self.parents.clear();
-                state.spaces.clear();
-                self.fill_space_ids(state);
-            }
-            Feature::Invites => {
-                if !f.invites {
-                    state.invites.clear();
-                }
-                self.rooms = Some(self.rooms_task(f.invites));
-            }
-            Feature::Threads => {
-                if !f.threads {
-                    self.open_thread(state).await;
-                }
-                // Replies move between the thread panel and the main timeline.
-                if let Some(room_id) = state.active_room.clone() {
-                    self.open_timeline(&room_id, state).await;
-                }
-            }
-            Feature::VerifyBanner => (),
-            Feature::DebugInspector => {
-                self.debug.send_replace(f.debug_inspector);
-            }
-        }
-    }
-
     async fn select_room(&mut self, room_id: String, state: &mut Snapshot) {
         let start = std::time::Instant::now();
         state.active_room = Some(room_id.clone());
@@ -361,7 +320,7 @@ impl Views {
     }
 
     async fn open_timeline(&mut self, room_id: &str, state: &mut Snapshot) {
-        self.timeline = match self.live(room_id, None, state.features.threads).await {
+        self.timeline = match self.live(room_id, None).await {
             Ok(live) => Some(live),
             Err(e) => {
                 state.last_error = Some(format!("Cannot open room: {e:#}"));
@@ -374,7 +333,7 @@ impl Views {
     async fn open_thread(&mut self, state: &mut Snapshot) {
         self.thread = None;
         if let (Some(room_id), Some(root)) = (&state.active_room, &state.active_thread) {
-            match self.live(room_id, Some(root.clone()), state.features.threads).await {
+            match self.live(room_id, Some(root.clone())).await {
                 Ok(live) => self.thread = Some(live),
                 Err(e) => state.last_error = Some(format!("Cannot open thread: {e:#}")),
             }
@@ -383,8 +342,8 @@ impl Views {
     }
 
     /// Opens `room_id`'s main timeline, or the thread under `root`, and starts following it.
-    async fn live(&self, room_id: &str, root: Option<String>, hide_threaded_events: bool) -> Result<Live> {
-        let focus = focus(root.as_deref(), hide_threaded_events)?;
+    async fn live(&self, room_id: &str, root: Option<String>) -> Result<Live> {
+        let focus = focus(root.as_deref(), true)?;
         let timeline = build_timeline(&self.client, room_id, focus).await?;
         let messages = self.timeline_task(timeline.clone(), room_id.to_owned(), root.clone()).await;
         Ok(Live { room_id: room_id.to_owned(), root, timeline, messages })
@@ -449,21 +408,18 @@ impl Views {
         }
     }
 
-    fn rooms_task(&self, invites: bool) -> Feed<RoomList> {
-        let service = self.room_list.clone();
-        let (tx, latest) = self.publisher(Default::default());
+    fn rooms_task(service: Arc<RoomListService>, changed: &Arc<Notify>) -> Feed<RoomList> {
+        let (tx, latest) = Self::publisher(changed, Default::default());
         let task = Task(vec![tokio::spawn(async move {
             let list = match service.all_rooms().await {
                 Ok(list) => list,
                 Err(_) => return tracing::error!(cat = "matrix", op = "sync", msg = "cannot list rooms"),
             };
             let (stream, controller) = list.entries_with_dynamic_adapters(ROOM_PAGE);
-            let joined: BoxedFilterFn = Box::new(new_filter_joined());
-            controller.set_filter(if invites {
-                Box::new(new_filter_any(vec![joined, Box::new(new_filter_invite())]))
-            } else {
-                joined
-            });
+            controller.set_filter(Box::new(new_filter_any(vec![
+                Box::new(new_filter_joined()),
+                Box::new(new_filter_invite()),
+            ])));
             let mut stream = pin!(stream);
             let mut items = Vector::new();
             while let Some(diffs) = stream.next().await {
@@ -504,9 +460,8 @@ impl Views {
         Feed { latest, _task: task }
     }
 
-    fn spaces_task(&self) -> Feed<SpaceGraph> {
-        let client = self.client.clone();
-        let (tx, latest) = self.publisher(Default::default());
+    fn spaces_task(client: Client, changed: &Arc<Notify>) -> Feed<SpaceGraph> {
+        let (tx, latest) = Self::publisher(changed, Default::default());
         let task = Task(vec![tokio::spawn(async move {
             let service = SpaceService::new(client.clone()).await;
             let mut changes = client.subscribe_to_all_room_updates();
@@ -571,7 +526,7 @@ impl Views {
         };
         // Publish the room and the SDK's initial items together, without waiting for backfill.
         let (mut items, stream) = live.subscribe().await;
-        let (tx, latest) = self.publisher(messages(&items, *debug.borrow_and_update()));
+        let (tx, latest) = Self::publisher(&self.changed, messages(&items, *debug.borrow_and_update()));
         let watch = tokio::spawn(async move {
             let mut stream = pin!(stream);
             loop {

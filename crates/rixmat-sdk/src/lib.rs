@@ -30,30 +30,6 @@ pub enum AuthState {
     Notice(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Feature {
-    Spaces,
-    Invites,
-    Threads,
-    VerifyBanner,
-    DebugInspector,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Features {
-    pub spaces: bool,
-    pub invites: bool,
-    pub threads: bool,
-    pub verify_banner: bool,
-    pub debug_inspector: bool,
-}
-
-impl Default for Features {
-    fn default() -> Self {
-        Self { spaces: true, invites: true, threads: true, verify_banner: true, debug_inspector: false }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum VerifyState {
     #[default]
@@ -135,7 +111,7 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// Replies the server reports for a thread root, loaded or not.
     pub thread_replies: u32,
-    /// The event as received; only filled while `Features::debug_inspector` is on.
+    /// The event as received; only filled while `Snapshot::debug_inspector` is on.
     pub raw_json: Option<String>,
     /// Our own message the server hasn't acknowledged yet. It has no event ID, so nobody can
     /// reply in a thread to it or react to it until it lands.
@@ -156,7 +132,7 @@ pub struct Snapshot {
     pub auth: AuthState,
     pub user_id: String,
     pub verify: VerifyState,
-    pub features: Features,
+    pub debug_inspector: bool,
     pub spaces: Vec<Space>,
     pub active_space: Option<String>,
     pub rooms: Vec<Room>,
@@ -169,25 +145,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Flips a feature and drops selection state that only exists while it is on.
-    pub fn toggle_feature(&mut self, feature: Feature) {
-        let f = &mut self.features;
-        let on = match feature {
-            Feature::Spaces => &mut f.spaces,
-            Feature::Invites => &mut f.invites,
-            Feature::Threads => &mut f.threads,
-            Feature::VerifyBanner => &mut f.verify_banner,
-            Feature::DebugInspector => &mut f.debug_inspector,
-        };
-        *on = !*on;
-        if !self.features.spaces {
-            self.active_space = None;
-        }
-        if !self.features.threads {
-            self.active_thread = None;
-        }
-    }
-
     pub fn visible_rooms(&self) -> Vec<&Room> {
         self.rooms
             .iter()
@@ -294,7 +251,7 @@ pub enum Action {
     MismatchEmojis,
     ConfirmEmojis,
     UnlockWithKey(String),
-    ToggleFeature(Feature),
+    SetDebugInspector(bool),
     DismissError,
 }
 
@@ -342,7 +299,7 @@ impl std::fmt::Debug for Action {
             Self::MismatchEmojis { .. } => "MismatchEmojis",
             Self::ConfirmEmojis { .. } => "ConfirmEmojis",
             Self::UnlockWithKey { .. } => "UnlockWithKey([redacted])",
-            Self::ToggleFeature { .. } => "ToggleFeature",
+            Self::SetDebugInspector(_) => "SetDebugInspector",
             Self::DismissError => "DismissError",
         })
     }
@@ -377,7 +334,7 @@ impl FakeBackend {
             auth: AuthState::SignedIn,
             user_id: "@oskar:matrix.org".into(),
             verify: VerifyState::NeedsUnlock,
-            features: Features::default(),
+            debug_inspector: false,
             spaces: vec![
                 Space { id: "s-home".into(), name: "Home".into(), badge: "H".into() },
                 Space { id: "s-arbe".into(), name: "Arbe".into(), badge: "A".into() },
@@ -409,7 +366,7 @@ impl FakeBackend {
                     id: "m2".into(),
                     room_id: "r-general".into(),
                     sender: "@oskar:matrix.org".into(),
-                    body: "Nice. Can we toggle **spaces** and *threads* on and off cleanly? See [the spec](https://spec.matrix.org).".into(),
+                    body: "Nice. Can we open **rooms** and *threads* in separate windows? See [the spec](https://spec.matrix.org).".into(),
                     time: "15:42".into(),
                     thread_root: None,
                     reactions: vec![Reaction { key: "🎉".into(), count: 2, by_me: false }],
@@ -419,7 +376,7 @@ impl FakeBackend {
                     id: "m3".into(),
                     room_id: "r-general".into(),
                     sender: "@kumbel:matrix.org".into(),
-                    body: "Yes, each panel is just a pure view gated by Features.".into(),
+                    body: "Yes, use Pop out at the top right.".into(),
                     time: "15:43".into(),
                     thread_root: Some("m2".into()),
                     ..Default::default()
@@ -483,7 +440,7 @@ impl FakeBackend {
 impl Backend for FakeBackend {
     fn snapshot(&self) -> Snapshot {
         let mut state = self.state.clone();
-        if state.features.debug_inspector {
+        if state.debug_inspector {
             for m in &mut state.messages {
                 m.raw_json = Some(fake_event_json(m));
             }
@@ -662,7 +619,7 @@ impl Backend for FakeBackend {
                     self.state.verify = VerifyState::Verified;
                 }
             }
-            Action::ToggleFeature(f) => self.state.toggle_feature(f),
+            Action::SetDebugInspector(on) => self.state.debug_inspector = on,
             Action::DismissError => self.state.last_error = None,
         }
     }
@@ -714,11 +671,11 @@ mod tests {
     fn raw_json_only_with_debug_inspector() {
         let mut fake = FakeBackend::new();
         assert!(fake.snapshot().messages.iter().all(|m| m.raw_json.is_none()));
-        fake.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+        fake.dispatch(Action::SetDebugInspector(true));
         let snap = fake.snapshot();
-        assert!(snap.features.debug_inspector);
+        assert!(snap.debug_inspector);
         assert!(snap.messages[0].raw_json.as_deref().unwrap().contains("\"event_id\": \"m1\""));
-        fake.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+        fake.dispatch(Action::SetDebugInspector(false));
         assert!(fake.snapshot().messages.iter().all(|m| m.raw_json.is_none()));
     }
 

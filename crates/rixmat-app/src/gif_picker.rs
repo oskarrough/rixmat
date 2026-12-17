@@ -390,7 +390,7 @@ fn fake_results(query: &str) -> Vec<GifResult> {
 /// The picker above its composer, or nothing while it's closed. Attach at the root.
 pub fn popover(s: &AppState, t: Colors) -> Option<El> {
     let p = &s.gifs;
-    let thread_shown = s.snap.features.threads && s.snap.active_thread.is_some();
+    let thread_shown = s.snap.active_thread.is_some();
     if !p.is_open() || (p.composer == Composer::Thread && !thread_shown) {
         return None;
     }

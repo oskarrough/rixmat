@@ -13,7 +13,7 @@ mod theme;
 
 use gif_picker::{Composer, GifPicker};
 use rixmat_sdk::{
-    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
+    Action, AuthState, Backend, FakeBackend, MatrixBackend, Message, Snapshot, VerifyState,
     gif::parse_gif_command,
 };
 use rune::tok::{radius, type_};
@@ -47,6 +47,8 @@ struct AppState {
     palette: palette::Palette,
     settings: Option<settings::Section>,
     theme: ThemeDoc,
+    /// Desired setting; the Matrix snapshot can lag a click or arrive after sign-in.
+    debug_inspector: bool,
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
     prefs_path: Option<PathBuf>,
     images: media::Images,
@@ -82,6 +84,7 @@ impl AppState {
             palette: palette::Palette::default(),
             settings: None,
             theme: ThemeDoc::default(),
+            debug_inspector: false,
             prefs_path: None,
             images: media::Images::default(),
             popouts: Vec::new(),
@@ -95,20 +98,8 @@ impl AppState {
         match prefs::load(&path) {
             Ok(saved) => {
                 self.theme = saved.theme();
-                if let Some(flags) = &saved.features {
-                    let want = rixmat_sdk::Features::from(flags);
-                    for feature in [
-                        Feature::Spaces,
-                        Feature::Invites,
-                        Feature::Threads,
-                        Feature::VerifyBanner,
-                        Feature::DebugInspector,
-                    ] {
-                        if feature_on(&self.snap.features, feature) != feature_on(&want, feature) {
-                            self.dispatch(Action::ToggleFeature(feature));
-                        }
-                    }
-                }
+                self.debug_inspector = saved.features.is_some_and(|f| f.debug_inspector);
+                self.restore_debug();
             }
             Err(e) => self.error = Some(e),
         }
@@ -120,13 +111,22 @@ impl AppState {
         let Some(path) = &self.prefs_path else {
             return;
         };
-        if let Err(e) = prefs::save(path, &prefs::Prefs::new(&self.theme, &self.snap.features)) {
+        if let Err(e) = prefs::save(path, &prefs::Prefs::new(&self.theme, self.debug_inspector)) {
             self.error = Some(e);
         }
     }
 
-    fn toggle(&mut self, feature: Feature) {
-        self.dispatch(Action::ToggleFeature(feature));
+    fn restore_debug(&mut self) {
+        if account(&self.snap).is_some() && self.debug_inspector != self.snap.debug_inspector {
+            self.backend.dispatch(Action::SetDebugInspector(self.debug_inspector));
+            self.snap = self.backend.snapshot();
+        }
+    }
+
+    fn toggle_debug(&mut self) {
+        self.debug_inspector = !self.debug_inspector;
+        self.inspected = None;
+        self.dispatch(Action::SetDebugInspector(self.debug_inspector));
         self.save_prefs();
     }
 
@@ -185,8 +185,11 @@ impl AppState {
     fn refresh(&mut self) {
         let before = account(&self.snap).map(str::to_owned);
         self.snap = self.backend.snapshot();
-        if before.is_some() && account(&self.snap) != before.as_deref() {
-            self.forget_account();
+        if account(&self.snap) != before.as_deref() {
+            if before.is_some() {
+                self.forget_account();
+            }
+            self.restore_debug();
         }
         let notes = self.notifier.diff(&self.snap, self.focused);
         if self.handle.is_some() {
@@ -264,16 +267,6 @@ fn account(snap: &Snapshot) -> Option<&str> {
     (snap.auth == AuthState::SignedIn).then_some(snap.user_id.as_str())
 }
 
-fn feature_on(f: &rixmat_sdk::Features, feature: Feature) -> bool {
-    match feature {
-        Feature::Spaces => f.spaces,
-        Feature::Invites => f.invites,
-        Feature::Threads => f.threads,
-        Feature::VerifyBanner => f.verify_banner,
-        Feature::DebugInspector => f.debug_inspector,
-    }
-}
-
 fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
     let accent = t.accent;
     let bg = if active { accent.alpha(0.22) } else { t.control_off };
@@ -310,17 +303,7 @@ fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String, t: Colors
         .focus_border(t.accent)
 }
 
-fn verification_status(s: &AppState) -> &'static str {
-    match &s.snap.verify {
-        VerifyState::Verified => "Verified",
-        VerifyState::ComparingEmojis(_) | VerifyState::Waiting => "Verifying",
-        VerifyState::IncomingRequest { .. } => "Verification request",
-        VerifyState::NeedsUnlock | VerifyState::Failed(_) => "Unverified",
-    }
-}
-
 fn top_bar(s: &AppState, t: Colors) -> El {
-    let status = verification_status(s);
     row()
         .key("top-bar")
         .w_full()
@@ -330,13 +313,7 @@ fn top_bar(s: &AppState, t: Colors) -> El {
         .center_y()
         .fill(t.card)
         .child(text("RIXMAT").font(type_::TITLE).color(t.text))
-        .child(
-            text(format!("{} · {}", s.snap.user_id, status))
-                .shrink()
-                .truncate()
-                .font(type_::LABEL)
-                .color(t.text_secondary),
-        )
+        .child(text(s.snap.user_id.clone()).shrink().truncate().font(type_::LABEL).color(t.text_secondary))
         .child(spacer())
         .child(
             pill_btn("palette-open", &format!("Search  {}", palette::shortcut_label()), false, t)
@@ -394,7 +371,7 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
     let accent = t.accent;
     let mut list = col().w_full().gap(4.0);
 
-    let show_invites = s.snap.features.invites && !s.snap.invites.is_empty();
+    let show_invites = !s.snap.invites.is_empty();
     if show_invites {
         list = list.child(text("Invites").font(type_::LABEL).color(t.text_secondary));
         for inv in &s.snap.invites {
@@ -528,145 +505,29 @@ fn error_bar(s: &AppState, t: Colors) -> Option<El> {
     )
 }
 
-fn verify_banner(s: &AppState, t: Colors) -> Option<El> {
-    if !s.snap.features.verify_banner {
+fn verification_notice(s: &AppState, t: Colors) -> Option<El> {
+    if s.snap.verify == VerifyState::Verified {
         return None;
     }
-    let accent = t.accent;
-    match &s.snap.verify {
-        VerifyState::Verified => None,
-        VerifyState::NeedsUnlock => Some(
-            row()
-                .key("verify-banner")
-                .w_full()
-                .px(16.0)
-                .py(10.0)
-                .gap(10.0)
-                .center_y()
-                .fill(accent.alpha(0.12))
-                .child(
-                    text("Unverified device. Unlock to read encrypted history.")
-                        .font(type_::LABEL)
-                        .color(t.text)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
-                )
-                .child(
-                    field(&s.recovery_key, "recovery-key-input", "Recovery key", "Recovery key".into(), t)
-                        .secure()
-                        .w(180.0)
-                        .on_edit(|s: &mut AppState| &mut s.recovery_key)
-                        .on_submit(|s: &mut AppState, _| {
-                            let k = s.recovery_key.text.clone();
-                            s.recovery_key.replace_text("");
-                            s.dispatch(Action::UnlockWithKey(k));
-                        }),
-                )
-                .child(
-                    pill_btn("start-sas", "Verify with emojis", true, t)
-                        .on_press(|s: &mut AppState| s.dispatch(Action::StartEmojiVerify)),
-                ),
-        ),
-        VerifyState::IncomingRequest { sender, .. } => Some(
-            row()
-                .key("verify-incoming")
-                .w_full()
-                .px(16.0)
-                .py(10.0)
-                .gap(10.0)
-                .center_y()
-                .fill(accent.alpha(0.14))
-                .child(
-                    text(format!("{sender} wants to verify from another device."))
-                        .font(type_::LABEL)
-                        .color(t.text)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
-                )
-                .child(
-                    pill_btn("decline-verify", "Decline", false, t)
-                        .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
-                )
-                .child(
-                    pill_btn("accept-verify", "Verify", true, t)
-                        .on_press(|s: &mut AppState| s.dispatch(Action::AcceptVerification)),
-                ),
-        ),
-        VerifyState::Failed(msg) => Some(
-            row()
-                .key("verify-failed")
-                .w_full()
-                .px(16.0)
-                .py(10.0)
-                .gap(10.0)
-                .center_y()
-                .fill(accent.alpha(0.12))
-                .child(text(msg.clone()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
-                .child(
-                    pill_btn("dismiss-verify", "Dismiss", true, t)
-                        .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
-                ),
-        ),
-        VerifyState::Waiting => Some(
-            row()
-                .key("verify-waiting")
-                .w_full()
-                .px(16.0)
-                .py(10.0)
-                .gap(10.0)
-                .center_y()
-                .fill(accent.alpha(0.12))
-                .child(
-                    text("Waiting for your other device…")
-                        .font(type_::LABEL)
-                        .color(t.text)
-                        .grow(1.0)
-                        .shrink()
-                        .wrap(),
-                )
-                .child(
-                    pill_btn("cancel-verify", "Cancel", false, t)
-                        .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification)),
-                ),
-        ),
-        VerifyState::ComparingEmojis(emojis) => {
-            let emojis = row().gap(2.0).children(emojis.iter().map(|(sym, name)| {
-                col()
-                    .w(60.0)
-                    .gap(2.0)
-                    .items_center()
-                    .child(text(sym.clone()).font(rune::TextStyle::new(22.0, 400.0)))
-                    .child(text(name.clone()).font(type_::LABEL).color(t.text_secondary))
-            }));
-            Some(
-                col()
-                    .key("verify-sas")
-                    .w_full()
-                    .px(16.0)
-                    .py(10.0)
-                    .gap(8.0)
-                    .fill(accent.alpha(0.14))
-                    .child(text("Do these match your other device?").font(type_::LABEL).color(t.text))
-                    .child(emojis)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(8.0)
-                            .child(spacer())
-                            .child(
-                                pill_btn("mismatch-sas", "They don't match", false, t)
-                                    .on_press(|s: &mut AppState| s.dispatch(Action::MismatchEmojis)),
-                            )
-                            .child(
-                                pill_btn("confirm-sas", "They match", true, t)
-                                    .on_press(|s: &mut AppState| s.dispatch(Action::ConfirmEmojis)),
-                            ),
-                    ),
+    Some(
+        row()
+            .key("verification-notice")
+            .w_full()
+            .px(12.0)
+            .py(4.0)
+            .gap(8.0)
+            .center_y()
+            .fill(t.accent.alpha(0.1))
+            .child(
+                text("Unverified device. Encrypted history is locked.")
+                    .font(type_::LABEL)
+                    .color(t.text)
+                    .grow(1.0)
+                    .shrink()
+                    .truncate(),
             )
-        }
-    }
+            .child(pill_btn("verify-device", "Verify", true, t).on_press(AppState::open_settings)),
+    )
 }
 
 const QUICK_REACTION: &str = "👍";
@@ -674,7 +535,7 @@ const QUICK_REACTION: &str = "👍";
 /// One message: sender and time, body (or an image badge), reactions, thread
 /// link, and the raw event when the debug inspector has it open.
 fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
-    let debug = s.snap.features.debug_inspector;
+    let debug = s.debug_inspector;
     let inspected = debug && s.inspected.as_deref() == Some(m.id.as_str());
     let mut card = col()
         .key(format!("msg-{}", m.id))
@@ -728,7 +589,7 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
                 .on_press(move |s: &mut AppState| s.react(id.clone(), QUICK_REACTION)),
         );
     }
-    if !in_thread && s.snap.features.threads {
+    if !in_thread {
         let replies = s.snap.thread_reply_count(&m.id);
         let label = match replies {
             0 => "Reply in thread".to_owned(),
@@ -816,7 +677,7 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
         .child(room_header(s, title, t))
         .child(hairline(t.card_border));
 
-    if s.snap.features.debug_inspector
+    if s.debug_inspector
         && let Some(perf) = rixmat_obs::snapshot()
     {
         let rss = perf.rss_mb.map_or_else(|| "–".into(), |n| format!("{n:.0}"));
@@ -829,7 +690,7 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
             text(label).key("perf-strip").font(type_::LABEL).color(t.text_secondary).truncate().px(12.0),
         );
     }
-    for bar in [error_bar(s, t), verify_banner(s, t)].into_iter().flatten() {
+    for bar in [error_bar(s, t), verification_notice(s, t)].into_iter().flatten() {
         pane = pane.child(bar).child(hairline(t.card_border));
     }
 
@@ -957,7 +818,7 @@ fn thread_pane(s: &AppState, t: Colors) -> El {
         )
 }
 
-/// Colour changes (a selected row, a toggled feature): Rune's default is a 0.3 s spring that
+/// Colour changes (a selected row, a switch): Rune's default is a 0.3 s spring that
 /// takes ~0.7 s to rest. Layout, entrances and exits land at once (`instant_changes` on the
 /// root), as Zed's do; hover keeps Rune's instant-on, 0.1 s-off fade.
 const UI_MOTION: Spring = Spring::new(0.12, 0.0);
@@ -969,11 +830,8 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     let mut main = row().w_full().grow(1.0).min_h(0.0);
-    if s.snap.features.spaces {
-        main = main.child(space_rail(s, t));
-    }
-    main = main.child(room_sidebar(s, t)).child(timeline_pane(s, t));
-    if s.snap.features.threads && s.snap.active_thread.is_some() {
+    main = main.child(space_rail(s, t)).child(room_sidebar(s, t)).child(timeline_pane(s, t));
+    if s.snap.active_thread.is_some() {
         main = main.child(thread_pane(s, t));
     }
 
@@ -990,7 +848,7 @@ fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(main)
         .children(gif_picker::popover(s, t))
         .children(palette::overlay(s, t))
-        .children(settings::overlay(s, t, cx))
+        .children(settings::overlay(s, t))
 }
 
 fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -1008,32 +866,30 @@ fn spec() -> AppSpec<AppState> {
     AppSpec {
         scenes: &[
             ("settings", AppState::open_settings),
+            ("appearance", |s| s.settings = Some(settings::Section::Appearance)),
+            ("advanced", |s| s.settings = Some(settings::Section::Advanced)),
             ("palette", |s| {
                 s.palette.open = true;
                 s.palette.query.replace_text("a");
                 s.palette.selected = 1;
             }),
             ("paper", |s| s.theme = theme::preset("Paper Light").unwrap_or_default()),
-            ("sas", |s| s.dispatch(Action::StartEmojiVerify)),
+            ("sas", |s| {
+                s.open_settings();
+                s.dispatch(Action::StartEmojiVerify);
+            }),
             ("gif", |s| {
                 s.draft.replace_text("/gif party");
                 s.gif_draft_changed(Composer::Main);
                 s.gifs.select(5);
             }),
             ("debug", |s| {
-                s.dispatch(Action::ToggleFeature(Feature::DebugInspector));
+                s.toggle_debug();
                 s.dispatch(Action::OpenThread(None));
                 s.inspected = Some("m2".into());
                 s.creating = true;
                 s.dispatch(Action::DismissError);
                 s.snap.last_error = Some("Cannot invite @bob:localhost: User not found".into());
-            }),
-            ("minimal", |s| {
-                s.dispatch(Action::ToggleFeature(Feature::Spaces));
-                s.dispatch(Action::ToggleFeature(Feature::Invites));
-                s.dispatch(Action::ToggleFeature(Feature::Threads));
-                s.dispatch(Action::StartEmojiVerify);
-                s.dispatch(Action::ConfirmEmojis);
             }),
             ("signin", |s| s.dispatch(Action::SignOut)),
             ("signin-password", |s| {
@@ -1122,25 +978,42 @@ mod tests {
     }
 
     #[test]
-    fn settings_toggles_panels() {
+    fn verify_from_room_with_emojis() {
         let mut rt = rt();
-        assert!(rt.find("space-rail").is_some());
-        assert!(rt.find("thread-pane").is_some());
-        assert!(rt.find("verify-banner").is_some());
-        assert!(rt.find("inv-r-rune").is_some());
-
-        rt.click("settings-open");
-        assert!(rt.find("settings").is_some());
-        for key in ["feat-spaces", "feat-threads", "feat-verify", "feat-invites"] {
-            rt.click(key);
-        }
+        assert!(rt.find("recovery-key-input").is_none());
+        rt.click("verify-device");
+        assert!(rt.find("recovery-key-input").is_some());
+        rt.click("start-sas");
+        rt.click("mismatch-sas");
+        rt.click("dismiss-verify");
+        rt.click("start-sas");
+        rt.click("confirm-sas");
+        assert_eq!(rt.state.snap.verify, VerifyState::Verified);
         rt.click("settings-close");
-        assert!(rt.state.settings.is_none());
-        rt.frame(1.0 / 60.0);
-        assert!(rt.find("space-rail").is_none());
-        assert!(rt.find("thread-pane").is_none());
-        assert!(rt.find("verify-banner").is_none());
-        assert!(rt.find("inv-r-rune").is_none());
+        assert!(rt.find("verification-notice").is_none());
+    }
+
+    #[test]
+    fn accept_verification_in_account() {
+        let mut backend = FakeBackend::new();
+        backend.incoming_verification("@oskar:matrix.org");
+        let state = AppState::new(Box::new(backend));
+        let mut rt = Runtime::new(state, view, (1100.0, 720.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("verify-device");
+        rt.click("accept-verify");
+        assert!(rt.find("verify-sas").is_some());
+    }
+
+    #[test]
+    fn unlock_from_room_with_recovery_key() {
+        let mut rt = app_rt();
+        rt.click("verify-device");
+        rt.click("recovery-key-input");
+        type_text(&mut rt, "EsTc abcd");
+        rt.click("unlock-key");
+        assert!(rt.state.recovery_key.text.is_empty());
+        assert_eq!(rt.state.snap.verify, VerifyState::Verified);
     }
 
     #[test]
@@ -1195,7 +1068,8 @@ mod tests {
         assert!(rt.state.invite.text.is_empty());
 
         rt.click("settings-open");
-        rt.click("feat-debug");
+        rt.click("settings-advanced");
+        rt.click("debug-inspector");
         rt.click("settings-close");
         rt.frame(1.0 / 60.0);
         rt.click("msg-m1");
@@ -1247,7 +1121,7 @@ mod tests {
     fn settings_shortcut_and_palette() {
         let mut rt = app_rt();
         press(&mut rt, Key::Command(','), Mods::CMD);
-        assert_eq!(rt.presented_focus_key(), Some("settings-features"));
+        assert_eq!(rt.presented_focus_key(), Some("settings-account"));
         rt.click("settings-appearance");
         rt.click("theme-1");
         assert_eq!(rt.state.theme.name, "Dusk");
@@ -1305,16 +1179,15 @@ mod tests {
 
         rt.click("palette-open");
         rt.frame(1.0 / 60.0);
-        type_text(&mut rt, "!toggle");
+        type_text(&mut rt, "!");
         press(&mut rt, Key::Down, Mods::NONE);
         press(&mut rt, Key::Down, Mods::NONE);
         press(&mut rt, Key::Up, Mods::NONE);
         assert_eq!(rt.state.palette.selected, 1);
         let chosen = rt.state.palette_results()[1].label.clone();
         press(&mut rt, Key::Enter, Mods::NONE);
-        // Equal prefix matches rank the shorter label first: Debug, then Spaces.
-        assert_eq!(chosen, "Toggle Spaces");
-        assert!(!rt.state.snap.features.spaces);
+        assert_eq!(chosen, "Toggle Debug");
+        assert!(rt.state.snap.debug_inspector);
 
         rt.click("palette-open");
         rt.frame(1.0 / 60.0);
@@ -1429,21 +1302,31 @@ mod tests {
     #[test]
     fn prefs_save_only_with_a_path_and_come_back() {
         let mut fake = AppState::default();
-        fake.toggle(Feature::DebugInspector);
+        fake.toggle_debug();
         assert!(fake.prefs_path.is_none());
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rixmat/prefs.json");
-        let mut live = AppState::default().with_prefs(path.clone());
+        let live = AppState::default().with_prefs(path.clone());
         assert!(!path.exists());
-        live.toggle(Feature::Spaces);
-        live.set_theme(theme::preset("Dusk").unwrap());
+        let mut rt = Runtime::new(live, view, (1100.0, 720.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("settings-open");
+        rt.click("settings-advanced");
+        rt.click("debug-inspector");
+        rt.click("settings-appearance");
+        rt.click("theme-1");
         assert!(path.exists());
 
         let again = AppState::default().with_prefs(path);
         assert_eq!(again.theme.name, "Dusk");
-        assert!(!again.snap.features.spaces);
+        assert!(again.snap.debug_inspector);
         assert!(again.error.is_none());
+
+        rt.click("settings-account");
+        rt.click("sign-out");
+        rt.click("signin-browser");
+        assert!(rt.state.snap.debug_inspector);
     }
 
     fn sign_out(rt: &mut Runtime<AppState>) {

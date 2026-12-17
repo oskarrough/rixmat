@@ -4,7 +4,7 @@
 
 use crate::theme::{self, Colors, ThemeDoc};
 use crate::{AppState, field};
-use rixmat_sdk::{Action, Feature, Snapshot};
+use rixmat_sdk::{Action, Snapshot};
 use rune::tok::{radius, type_};
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
 
@@ -42,7 +42,7 @@ impl Group {
 pub enum Cmd {
     Room(String),
     Space(String),
-    Toggle(Feature),
+    ToggleDebug,
     Theme(String),
     UseTheme(ThemeDoc),
     CopyTheme,
@@ -158,16 +158,12 @@ pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
         if cfg!(target_os = "macos") { "⌘," } else { "Ctrl ," },
         Cmd::Settings,
     ));
-    let f = &snap.features;
-    for (label, feature, on) in [
-        ("Toggle Spaces", Feature::Spaces, f.spaces),
-        ("Toggle Invites", Feature::Invites, f.invites),
-        ("Toggle Threads", Feature::Threads, f.threads),
-        ("Toggle Verify banner", Feature::VerifyBanner, f.verify_banner),
-        ("Toggle Debug", Feature::DebugInspector, f.debug_inspector),
-    ] {
-        out.push(item(Group::Actions, label, if on { "On" } else { "Off" }, Cmd::Toggle(feature)));
-    }
+    out.push(item(
+        Group::Actions,
+        "Toggle Debug",
+        if snap.debug_inspector { "On" } else { "Off" },
+        Cmd::ToggleDebug,
+    ));
     out.push(item(Group::Actions, "New room or space", "", Cmd::NewRoom));
     let mut themes = theme::presets();
     if !themes.iter().any(|t| t.name == active_theme.name) {
@@ -259,13 +255,8 @@ impl AppState {
                 }
                 self.dispatch(Action::SelectRoom(id));
             }
-            Cmd::Space(id) => {
-                if !self.snap.features.spaces {
-                    self.toggle(Feature::Spaces);
-                }
-                self.dispatch(Action::SelectSpace(Some(id)));
-            }
-            Cmd::Toggle(feature) => self.toggle(feature),
+            Cmd::Space(id) => self.dispatch(Action::SelectSpace(Some(id))),
+            Cmd::ToggleDebug => self.toggle_debug(),
             Cmd::Theme(name) => {
                 if let Some(t) = theme::preset(&name) {
                     self.set_theme(t);
@@ -445,7 +436,7 @@ mod tests {
     fn ranking_prefers_exact_then_prefix_then_word_then_fuzzy() {
         let exact = score("general", "#general").unwrap();
         let prefix = score("gen", "#general").unwrap();
-        let word = score("verify", "Toggle Verify banner").unwrap();
+        let word = score("debug", "Toggle Debug").unwrap();
         let inside = score("era", "#general").unwrap();
         let fuzzy = score("gnrl", "#general").unwrap();
         assert!(exact > prefix && prefix > word && word > inside && inside > fuzzy);

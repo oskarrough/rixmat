@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rixmat_sdk::{
-    Action, AuthState, Backend, FAKE_GIF, Feature, MatrixBackend, Media, Message, MessageKind, Snapshot,
+    Action, AuthState, Backend, FAKE_GIF, MatrixBackend, Media, Message, MessageKind, Snapshot,
 };
 use std::{
     sync::mpsc,
@@ -83,8 +83,8 @@ impl User {
             password: "secret123".into(),
         });
         user.until(&format!("{name} signed in"), |s| s.auth == AuthState::SignedIn);
-        user.backend.dispatch(Action::ToggleFeature(Feature::DebugInspector));
-        user.until("debug on", |s| s.features.debug_inspector);
+        user.backend.dispatch(Action::SetDebugInspector(true));
+        user.until("debug on", |s| s.debug_inspector);
         user
     }
 

@@ -33,7 +33,7 @@ Without a system keyring, add `RIXMAT_INSECURE_SESSION_FILE=1`.
 
 - Sign-in: Keychain on a Mac, the system keyring on Linux. On WSL, Windows encrypts it with DPAPI, which needs Windows PowerShell under `/mnt/c` and WSL interop.
 - No password store at all: run with `RIXMAT_INSECURE_SESSION_FILE=1` to keep the sign-in as a plain file.
-- Messages, prefs (theme, which panels are on) and logs: `~/.local/share/rixmat`. Sign out and delete it to start fresh. `--fake` never saves.
+- Messages, prefs (theme and Debug inspector) and logs: `~/.local/share/rixmat`. Sign out and delete it to start fresh. `--fake` never saves.
 
 ## GIFs
 
@@ -51,7 +51,7 @@ Add `"light"` beside `"dark"` to follow the system appearance.
 
 ## Logs
 
-Logs and crash reports stay on your computer. With Debug on, the app shows memory, threads and frame times. Needs `jq`:
+Logs and crash reports stay on your computer. With the Debug inspector on in Settings → Advanced, the app shows memory, threads and frame times. Needs `jq`:
 
 ```sh
 ./scripts/logs.sh errors     # failures
@@ -70,4 +70,4 @@ cargo run -- --snap snaps/default.png
 cargo run -- --snap snaps/signin.png --scene signin
 ```
 
-Scenes: `settings`, `palette`, `paper`, `sas`, `gif`, `debug`, `minimal`, `signin`, `signin-password`, `signin-keyring`, `signing-in`. They always use pretend data.
+Scenes: `settings`, `appearance`, `advanced`, `palette`, `paper`, `sas`, `gif`, `debug`, `signin`, `signin-password`, `signin-keyring`, `signing-in`. They always use pretend data.

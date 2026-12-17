@@ -1,9 +1,8 @@
-//! What the app remembers between runs: the active theme and which panels are on. Lives in
+//! What the app remembers between runs: the active theme and whether to inspect raw events. Lives in
 //! `$XDG_DATA_HOME/rixmat/prefs.json` beside the session, and only for a live app: fake and
 //! headless runs never get a path, so they never read or write it.
 
 use crate::theme::{self, ThemeDoc};
-use rixmat_sdk::Features;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,56 +15,22 @@ pub struct Prefs {
     #[serde(default)]
     pub theme: Option<ThemeDoc>,
     #[serde(default)]
-    pub features: Option<Flags>,
+    pub features: Option<Inspection>,
 }
 
-/// [`Features`] as saved; missing keys keep their defaults.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Keep the existing JSON path; serde ignores the retired panel switches.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Flags {
-    pub spaces: bool,
-    pub invites: bool,
-    pub threads: bool,
-    pub verify_banner: bool,
+pub struct Inspection {
     pub debug_inspector: bool,
 }
 
-impl Default for Flags {
-    fn default() -> Self {
-        (&Features::default()).into()
-    }
-}
-
-impl From<&Features> for Flags {
-    fn from(f: &Features) -> Self {
-        Self {
-            spaces: f.spaces,
-            invites: f.invites,
-            threads: f.threads,
-            verify_banner: f.verify_banner,
-            debug_inspector: f.debug_inspector,
-        }
-    }
-}
-
-impl From<&Flags> for Features {
-    fn from(f: &Flags) -> Self {
-        Self {
-            spaces: f.spaces,
-            invites: f.invites,
-            threads: f.threads,
-            verify_banner: f.verify_banner,
-            debug_inspector: f.debug_inspector,
-        }
-    }
-}
-
 impl Prefs {
-    pub fn new(theme: &ThemeDoc, features: &Features) -> Self {
+    pub fn new(theme: &ThemeDoc, debug_inspector: bool) -> Self {
         Self {
             theme_name: Some(theme.name.clone()),
             theme: Some(theme.clone()),
-            features: Some(features.into()),
+            features: Some(Inspection { debug_inspector }),
         }
     }
 
@@ -114,28 +79,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn saves_and_loads_theme_and_features() {
+    fn saves_and_loads_theme_and_inspector() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("rixmat/prefs.json");
         assert_eq!(load(&path).unwrap(), Prefs::default());
 
         let custom =
             theme::import("background = '#101010'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
-        let features = Features { debug_inspector: true, spaces: false, ..Features::default() };
-        save(&path, &Prefs::new(&custom, &features)).unwrap();
+        save(&path, &Prefs::new(&custom, true)).unwrap();
 
         let back = load(&path).unwrap();
         assert_eq!(back.theme(), custom);
-        assert_eq!(Features::from(back.features.as_ref().unwrap()), features);
+        assert!(back.features.unwrap().debug_inspector);
     }
 
     #[test]
     fn presets_load_by_name_and_junk_falls_back() {
         let by_name = Prefs { theme_name: Some("Dusk".into()), ..Prefs::default() };
         assert_eq!(by_name.theme().name, "Dusk");
-        let partial: Prefs = serde_json::from_str(r#"{"features":{"debug_inspector":true}}"#).unwrap();
+        let partial: Prefs = serde_json::from_str(r#"{"features":{"spaces":false,"threads":false,"invites":false,"verify_banner":false,"debug_inspector":true}}"#).unwrap();
         let f = partial.features.unwrap();
-        assert!(f.debug_inspector && f.spaces);
+        assert!(f.debug_inspector);
         assert_eq!(partial.theme_name, None);
         assert_eq!(Prefs::default().theme().name, theme::DEFAULT);
 

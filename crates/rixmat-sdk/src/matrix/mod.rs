@@ -251,10 +251,6 @@ impl Actor {
                     Some(Action::SignOut) => break true,
                     None => break false,
                     Some(Action::DismissError) => state.last_error = None,
-                    Some(Action::ToggleFeature(f)) => {
-                        state.toggle_feature(f);
-                        views.toggled(f, &mut state).await;
-                    }
                     Some(action) if action.is_verification() => verifier.dispatch(action).await,
                     Some(action) => views.dispatch(action, &mut state).await,
                 }

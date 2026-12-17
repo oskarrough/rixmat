@@ -1,23 +1,32 @@
-use crate::{AppState, Colors, feature_on, pill_btn, theme, verification_status};
-use rixmat_sdk::{Action, Feature};
+use crate::{AppState, Colors, field, pill_btn, theme};
+use rixmat_sdk::{Action, VerifyState};
 use rune::tok::{radius, type_};
-use rune::{Cursor, Cx, El, ScrollSpec, col, el, hairline, row, spacer, text};
+use rune::{Cursor, El, ScrollSpec, col, el, hairline, row, spacer, text};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
-    Features,
-    Appearance,
     Account,
+    Appearance,
+    Advanced,
 }
 
 impl AppState {
     pub fn open_settings(&mut self) {
         self.close_palette();
-        self.settings = Some(Section::Features);
+        self.settings = Some(Section::Account);
     }
 
     fn close_settings(&mut self) {
+        self.recovery_key.replace_text("");
         self.settings = None;
+    }
+
+    fn unlock(&mut self) {
+        let key = self.recovery_key.text.clone();
+        self.recovery_key.replace_text("");
+        if !key.trim().is_empty() {
+            self.dispatch(Action::UnlockWithKey(key));
+        }
     }
 }
 
@@ -47,49 +56,30 @@ fn choice(key: &str, label: &str, selected: bool, t: Colors) -> El {
     if selected { button.fill(t.accent.alpha(0.18)) } else { button }
 }
 
-fn features(s: &AppState, t: Colors, compact: bool) -> El {
-    let mut list = col().w_full().gap(4.0);
-    for (key, label, feature, detail) in [
-        ("feat-spaces", "Spaces", Feature::Spaces, "Show the space switcher beside your rooms."),
-        ("feat-invites", "Invites", Feature::Invites, "Show invitations above the room list."),
-        ("feat-threads", "Threads", Feature::Threads, "Show replies in a side panel."),
-        (
-            "feat-verify",
-            "Verification banner",
-            Feature::VerifyBanner,
-            "Show verification prompts above the conversation.",
-        ),
-        ("feat-debug", "Debug inspector", Feature::DebugInspector, "Click a message to see its raw event."),
-    ] {
-        let on = feature_on(&s.snap.features, feature);
-        let switch = row()
-            .w(36.0)
-            .h(20.0)
-            .center_y()
-            .radius(10.0)
-            .fill(if on { t.accent } else { t.control_off })
-            .child(el().w(14.0).h(14.0).radius(7.0).ml(if on { 19.0 } else { 3.0 }).fill(if on {
+fn advanced(s: &AppState, t: Colors) -> El {
+    let label = "Debug inspector";
+    let detail = "Show performance stats and click any message to see its raw event.";
+    let on = s.debug_inspector;
+    let switch =
+        row().w(36.0).h(20.0).center_y().radius(10.0).fill(if on { t.accent } else { t.control_off }).child(
+            el().w(14.0).h(14.0).radius(7.0).ml(if on { 19.0 } else { 3.0 }).fill(if on {
                 t.on_accent
             } else {
                 t.text_secondary
-            }));
-        let copy = col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(4.0)
-            .child(text(label).font(type_::BODY).color(t.text).w_full().wrap())
-            .child(text(detail).font(type_::LABEL).color(t.text_secondary).w_full().wrap());
-        list = list.child(
-            control(key, label, t)
-                .role("switch")
-                .checked(on)
-                .py(if compact { 8.0 } else { 14.0 })
-                .on_press(move |s: &mut AppState| s.toggle(feature))
-                .child(copy)
-                .child(switch),
+            }),
         );
-    }
-    list
+    let copy = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(4.0)
+        .child(text(label).font(type_::BODY).color(t.text).w_full().wrap())
+        .child(text(detail).font(type_::LABEL).color(t.text_secondary).w_full().wrap());
+    control("debug-inspector", label, t)
+        .role("switch")
+        .checked(on)
+        .on_press(AppState::toggle_debug)
+        .child(copy)
+        .child(switch)
 }
 
 fn appearance(s: &AppState, t: Colors) -> El {
@@ -108,15 +98,106 @@ fn appearance(s: &AppState, t: Colors) -> El {
     }))
 }
 
+fn verification_status(s: &AppState) -> &'static str {
+    match &s.snap.verify {
+        VerifyState::Verified => "Verified",
+        VerifyState::ComparingEmojis(_) | VerifyState::Waiting => "Verifying",
+        VerifyState::IncomingRequest { .. } => "Verification request",
+        VerifyState::NeedsUnlock | VerifyState::Failed(_) => "Unverified",
+    }
+}
+
+fn verification(s: &AppState, t: Colors) -> Option<El> {
+    let body = col().w_full().gap(10.0);
+    let actions = || row().w_full().center_y().flex_wrap().gap(8.0);
+    let detail = |message: String| text(message).w_full().wrap_anywhere().font(type_::BODY).color(t.text);
+    let cancel = |key, label| {
+        pill_btn(key, label, false, t).on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification))
+    };
+    Some(match &s.snap.verify {
+        VerifyState::Verified => return None,
+        VerifyState::NeedsUnlock => body
+            .child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        field(
+                            &s.recovery_key,
+                            "recovery-key-input",
+                            "Recovery key",
+                            "Recovery key".into(),
+                            t,
+                        )
+                        .secure()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .fill(t.card)
+                        .on_edit(|s: &mut AppState| &mut s.recovery_key)
+                        .on_submit(|s: &mut AppState, _| s.unlock()),
+                    )
+                    .child(pill_btn("unlock-key", "Unlock", true, t).on_press(AppState::unlock)),
+            )
+            .child(actions().child(pill_btn("start-sas", "Verify with emojis", false, t).on_press(
+                |s: &mut AppState| {
+                    s.recovery_key.replace_text("");
+                    s.dispatch(Action::StartEmojiVerify);
+                },
+            ))),
+        VerifyState::IncomingRequest { sender, .. } => body
+            .key("verify-incoming")
+            .child(detail(format!("{sender} wants to verify from another device.")))
+            .child(
+                actions().child(cancel("decline-verify", "Decline")).child(
+                    pill_btn("accept-verify", "Verify", true, t)
+                        .on_press(|s: &mut AppState| s.dispatch(Action::AcceptVerification)),
+                ),
+            ),
+        VerifyState::Waiting => body
+            .key("verify-waiting")
+            .child(detail("Waiting for your other device…".into()))
+            .child(actions().child(cancel("cancel-verify", "Cancel"))),
+        VerifyState::Failed(msg) => body
+            .key("verify-failed")
+            .child(detail(msg.clone()).color(t.danger))
+            .child(actions().child(cancel("dismiss-verify", "Dismiss"))),
+        VerifyState::ComparingEmojis(emojis) => body
+            .key("verify-sas")
+            .child(detail("Same emojis in the same order on both devices?".into()))
+            .child(row().w_full().flex_wrap().gap(8.0).children(emojis.iter().map(|(sym, name)| {
+                col()
+                    .w(76.0)
+                    .gap(3.0)
+                    .items_center()
+                    .child(text(sym.clone()).font(rune::TextStyle::new(22.0, 400.0)).color(t.text))
+                    .child(text(name.clone()).font(type_::LABEL).color(t.text_secondary))
+            })))
+            .child(
+                actions()
+                    .child(
+                        pill_btn("mismatch-sas", "They don’t match", false, t)
+                            .on_press(|s: &mut AppState| s.dispatch(Action::MismatchEmojis)),
+                    )
+                    .child(
+                        pill_btn("confirm-sas", "They match", true, t)
+                            .on_press(|s: &mut AppState| s.dispatch(Action::ConfirmEmojis)),
+                    ),
+            ),
+    })
+}
+
 fn account(s: &AppState, t: Colors) -> El {
     col()
         .w_full()
-        .px(10.0)
+        .padding(10.0)
         .gap(10.0)
         .child(text(s.snap.user_id.clone()).font(type_::BODY).color(t.text).w_full().wrap_anywhere())
         .child(text(verification_status(s)).font(type_::LABEL).color(t.text_secondary))
+        .children(verification(s, t))
+        .child(hairline(t.separator))
         .child(
-            row().pt(12.0).child(
+            row().child(
                 control("sign-out", "Sign out", t)
                     .w(90.0)
                     .center()
@@ -127,7 +208,7 @@ fn account(s: &AppState, t: Colors) -> El {
         )
 }
 
-pub fn overlay(s: &AppState, t: Colors, cx: &Cx<AppState>) -> Option<El> {
+pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
     let current = s.settings?;
     let mut nav =
         col().w_frac(0.24).min_w(134.0).h_full().fill(t.card).px(10.0).gap(4.0).child(
@@ -135,9 +216,9 @@ pub fn overlay(s: &AppState, t: Colors, cx: &Cx<AppState>) -> Option<El> {
         );
     let mut title = "";
     for (section, key, label) in [
-        (Section::Features, "settings-features", "Features"),
-        (Section::Appearance, "settings-appearance", "Appearance"),
         (Section::Account, "settings-account", "Account"),
+        (Section::Appearance, "settings-appearance", "Appearance"),
+        (Section::Advanced, "settings-advanced", "Advanced"),
     ] {
         let mut button = choice(key, label, current == section, t)
             .on_press(move |s: &mut AppState| s.settings = Some(section));
@@ -148,7 +229,7 @@ pub fn overlay(s: &AppState, t: Colors, cx: &Cx<AppState>) -> Option<El> {
         nav = nav.child(button);
     }
     let content = match current {
-        Section::Features => features(s, t, cx.window_height() < 480.0),
+        Section::Advanced => advanced(s, t),
         Section::Appearance => appearance(s, t),
         Section::Account => account(s, t),
     };
