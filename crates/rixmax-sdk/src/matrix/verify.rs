@@ -102,13 +102,7 @@ impl Verifier {
     /// can sit in a `select!`; pass the result to [`Self::apply`].
     pub async fn wake(&mut self) -> Wake {
         {
-            let Self {
-                verification,
-                recovery,
-                incoming,
-                flow,
-                ..
-            } = self;
+            let Self { verification, recovery, incoming, flow, .. } = self;
             let (request, sas) = match flow {
                 Some(f) => (f.request_changes.as_mut(), f.sas_changes.as_mut()),
                 None => (None, None),
@@ -185,20 +179,13 @@ impl Verifier {
             return Ok(());
         }
         let encryption = self.client.encryption();
-        let user = self
-            .client
-            .user_id()
-            .ok_or("Session has no user")?
-            .to_owned();
+        let user = self.client.user_id().ok_or("Session has no user")?.to_owned();
         let identity = encryption
             .get_user_identity(&user)
             .await
             .map_err(|_| "Cannot read this account's identity")?
             .ok_or("Set up verification on another device first")?;
-        let request = identity
-            .request_verification()
-            .await
-            .map_err(|_| "Cannot reach your other devices")?;
+        let request = identity.request_verification().await.map_err(|_| "Cannot reach your other devices")?;
         self.phase = Some(VerifyState::Waiting);
         self.flow = Some(Flow::new(request));
         Ok(())
@@ -209,18 +196,11 @@ impl Verifier {
         if self.flow.is_some() || self.client.user_id() != Some(&sender) {
             return;
         }
-        let Some(request) = self
-            .client
-            .encryption()
-            .get_verification_request(&sender, &flow_id)
-            .await
-        else {
+        let Some(request) = self.client.encryption().get_verification_request(&sender, &flow_id).await else {
             return;
         };
-        self.phase = Some(VerifyState::IncomingRequest {
-            sender: sender.to_string(),
-            flow_id: flow_id.to_string(),
-        });
+        self.phase =
+            Some(VerifyState::IncomingRequest { sender: sender.to_string(), flow_id: flow_id.to_string() });
         self.flow = Some(Flow::new(request));
         self.step().await;
     }
@@ -229,14 +209,8 @@ impl Verifier {
         let Some(flow) = &mut self.flow else {
             return Ok(());
         };
-        if matches!(
-            flow.request.state(),
-            VerificationRequestState::Requested { .. }
-        ) {
-            flow.request
-                .accept()
-                .await
-                .map_err(|_| "Cannot accept the verification request")?;
+        if matches!(flow.request.state(), VerificationRequestState::Requested { .. }) {
+            flow.request.accept().await.map_err(|_| "Cannot accept the verification request")?;
             self.phase = Some(VerifyState::Waiting);
         }
         Ok(())
@@ -302,8 +276,7 @@ impl Verifier {
                     }
                     self.phase = Some(VerifyState::Waiting);
                 }
-                VerificationRequestState::Transitioned { verification } => match verification.sas()
-                {
+                VerificationRequestState::Transitioned { verification } => match verification.sas() {
                     Some(sas) => flow.attach(sas),
                     None => return Err("The other device chose a method Rixmax can't do".into()),
                 },
@@ -329,19 +302,14 @@ impl Verifier {
             SasState::Started { .. } => {
                 if !sas.we_started() && !flow.sas_accepted {
                     flow.sas_accepted = true;
-                    sas.accept()
-                        .await
-                        .map_err(|_| "Cannot accept emoji verification")?;
+                    sas.accept().await.map_err(|_| "Cannot accept emoji verification")?;
                 }
                 self.phase = Some(VerifyState::Waiting);
             }
             SasState::KeysExchanged { .. } => {
                 let emojis = sas.emoji().ok_or("The other device can't show emojis")?;
                 self.phase = Some(VerifyState::ComparingEmojis(
-                    emojis
-                        .iter()
-                        .map(|e| (e.symbol.to_owned(), e.description.to_owned()))
-                        .collect(),
+                    emojis.iter().map(|e| (e.symbol.to_owned(), e.description.to_owned())).collect(),
                 ));
             }
             SasState::Done { .. } => self.finish(),
@@ -397,10 +365,7 @@ mod tests {
         assert_eq!(derive(false, false, None), VerifyState::NeedsUnlock);
         assert_eq!(derive(true, false, None), VerifyState::Verified);
         assert_eq!(derive(false, true, None), VerifyState::Verified);
-        let incoming = VerifyState::IncomingRequest {
-            sender: "@a:b".into(),
-            flow_id: "f".into(),
-        };
+        let incoming = VerifyState::IncomingRequest { sender: "@a:b".into(), flow_id: "f".into() };
         assert_eq!(derive(true, true, Some(incoming.clone())), incoming);
         assert_eq!(
             derive(false, false, Some(VerifyState::Failed("x".into()))),

@@ -141,7 +141,12 @@ pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
             (Group::Rooms, spaces.join(", "))
         };
         let hint = if room.unread > 0 { format!("{hint}  ·  {} new", room.unread) } else { hint };
-        out.push(item(group, room.name.clone(), hint.trim_start_matches("  ·  ").to_owned(), Cmd::Room(room.id.clone())));
+        out.push(item(
+            group,
+            room.name.clone(),
+            hint.trim_start_matches("  ·  ").to_owned(),
+            Cmd::Room(room.id.clone()),
+        ));
     }
     for space in &snap.spaces {
         out.push(item(Group::Spaces, space.name.clone(), "Space", Cmd::Space(space.id.clone())));
@@ -347,9 +352,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
         );
     }
     if results.is_empty() {
-        list = list.child(
-            text("No matches").font(type_::BODY).color(c.text_secondary).px(10.0).py(8.0),
-        );
+        list = list.child(text("No matches").font(type_::BODY).color(c.text_secondary).px(10.0).py(8.0));
     }
 
     let input = field(
@@ -369,15 +372,10 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
     .on_input_change(|s: &mut AppState, _: &mut Tx| s.palette.selected = 0)
     .on_input_key(input_key);
 
-    let footer = row()
-        .w_full()
-        .px(14.0)
-        .py(8.0)
-        .gap(14.0)
-        .children(
-            ["# rooms", "@ people", "! actions", "↑↓ move", "↵ run", "esc close"]
-                .map(|hint| text(hint).font(type_::LABEL).color(c.text_secondary)),
-        );
+    let footer = row().w_full().px(14.0).py(8.0).gap(14.0).children(
+        ["# rooms", "@ people", "! actions", "↑↓ move", "↵ run", "esc close"]
+            .map(|hint| text(hint).font(type_::LABEL).color(c.text_secondary)),
+    );
 
     let card = col()
         .key("palette")

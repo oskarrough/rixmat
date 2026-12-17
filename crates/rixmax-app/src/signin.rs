@@ -1,8 +1,8 @@
 //! Sign-in screen shown whenever the backend isn't signed in.
 
+use crate::theme::Colors;
 use crate::{AppState, field, pill_btn};
 use rixmax_sdk::{Action, AuthState};
-use crate::theme::Colors;
 use rune::tok::type_;
 use rune::{El, TextEdit, Tx, col, row, spacer, text};
 
@@ -44,19 +44,13 @@ fn primary(key: &str, label: &str, t: Colors) -> El {
 
 fn form(s: &AppState, error: Option<&str>, t: Colors) -> El {
     let f = &s.signin;
-    let mut card = col()
-        .gap(12.0)
-        .child(text("Sign in to Matrix").font(type_::TITLE).color(t.text))
-        .child(
-            col()
-                .gap(6.0)
-                .child(text("Homeserver").font(type_::LABEL).color(t.text_secondary))
-                .child(
-                    field(&f.homeserver, "homeserver-input", "Homeserver", "matrix.org".into(), t)
-                        .w_full()
-                        .on_edit(|s: &mut AppState| &mut s.signin.homeserver),
-                ),
-        );
+    let mut card = col().gap(12.0).child(text("Sign in to Matrix").font(type_::TITLE).color(t.text)).child(
+        col().gap(6.0).child(text("Homeserver").font(type_::LABEL).color(t.text_secondary)).child(
+            field(&f.homeserver, "homeserver-input", "Homeserver", "matrix.org".into(), t)
+                .w_full()
+                .on_edit(|s: &mut AppState| &mut s.signin.homeserver),
+        ),
+    );
 
     if let Some(error) = error {
         card = card.child(text(error.to_owned()).font(type_::LABEL).color(t.danger).wrap());
@@ -76,7 +70,9 @@ fn form(s: &AppState, error: Option<&str>, t: Colors) -> El {
                     .on_edit(|s: &mut AppState| &mut s.signin.password)
                     .on_submit(|s: &mut AppState, _| s.sign_in_password()),
             )
-            .child(primary("signin-password", "Sign in", t).on_press(|s: &mut AppState| s.sign_in_password()));
+            .child(
+                primary("signin-password", "Sign in", t).on_press(|s: &mut AppState| s.sign_in_password()),
+            );
     } else {
         card = card.child(
             primary("signin-browser", "Sign in in browser", t)
@@ -98,9 +94,7 @@ fn waiting(auth_url: &str, t: Colors) -> El {
         .gap(12.0)
         .child(text("Finish sign-in in your browser").font(type_::TITLE).color(t.text))
         .child(
-            text("If no browser opened, copy this link into one:")
-                .font(type_::LABEL)
-                .color(t.text_secondary),
+            text("If no browser opened, copy this link into one:").font(type_::LABEL).color(t.text_secondary),
         )
         .child(
             text(auth_url.to_owned())

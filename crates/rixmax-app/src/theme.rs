@@ -38,17 +38,9 @@ pub const DEFAULT: &str = "Zed Dark";
 /// The built-in themes, the default first.
 pub fn presets() -> Vec<ThemeDoc> {
     vec![
-        doc(
-            DEFAULT,
-            variant("#282c33", "#dce0e5", "#74ade8"),
-            variant("#fafafa", "#242529", "#5c78e2"),
-        ),
+        doc(DEFAULT, variant("#282c33", "#dce0e5", "#74ade8"), variant("#fafafa", "#242529", "#5c78e2")),
         doc("Dusk", variant("#1e1e2e", "#cdd6f4", "#89b4fa"), None),
-        doc(
-            "Slack Warm",
-            variant("#1a1d21", "#d1d2d3", "#e8912d"),
-            variant("#f8f6f2", "#1d1c1d", "#611f69"),
-        ),
+        doc("Slack Warm", variant("#1a1d21", "#d1d2d3", "#e8912d"), variant("#f8f6f2", "#1d1c1d", "#611f69")),
         doc("Paper Light", None, variant("#f6f1e7", "#2b2a27", "#b5542b")),
     ]
 }
@@ -115,7 +107,8 @@ fn normalize(s: &str) -> Option<String> {
 pub fn import(text: &str) -> Result<ThemeDoc, String> {
     let trimmed = text.trim();
     let doc = if trimmed.starts_with('{') {
-        let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| format!("Not valid JSON: {e}"))?;
+        let value: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("Not valid JSON: {e}"))?;
         if value.get("version").is_some() {
             serde_json::from_value(value).map_err(|e| format!("Not a RIXMAX theme: {e}"))?
         } else {
@@ -177,9 +170,7 @@ fn from_zed_value(value: &serde_json::Value) -> Result<ThemeDoc, String> {
         let bg = pick(&["background", "editor.background"]).ok_or("Zed theme has no background")?;
         let fg = pick(&["text", "editor.foreground"]).ok_or("Zed theme has no text colour")?;
         let accent = pick(&["text.accent", "icon.accent", "border.focused"])
-            .or_else(|| {
-                style.get("players")?.get(0)?.get("cursor")?.as_str().map(str::to_owned)
-            })
+            .or_else(|| style.get("players")?.get(0)?.get("cursor")?.as_str().map(str::to_owned))
             .ok_or("Zed theme has no accent")?;
         let dark = match theme.get("appearance").and_then(|a| a.as_str()) {
             Some("light") => Some(false),
@@ -247,11 +238,9 @@ fn readable(fg: Color, bg: Color, min: f32) -> Color {
     if contrast(fg, bg) >= min {
         return fg;
     }
-    let target = if contrast(Color::WHITE, bg) >= contrast(Color::BLACK, bg) { Color::WHITE } else { Color::BLACK };
-    (1..=20)
-        .map(|i| mix_ok(fg, target, i as f32 / 20.0))
-        .find(|c| contrast(*c, bg) >= min)
-        .unwrap_or(target)
+    let target =
+        if contrast(Color::WHITE, bg) >= contrast(Color::BLACK, bg) { Color::WHITE } else { Color::BLACK };
+    (1..=20).map(|i| mix_ok(fg, target, i as f32 / 20.0)).find(|c| contrast(*c, bg) >= min).unwrap_or(target)
 }
 
 /// `t` of the way from `a` to `b` in OKLab, so the steps look even.
@@ -268,9 +257,9 @@ fn shift_l(c: Color, dl: f32) -> Color {
 
 /// The theme's colours for this appearance; Rune's stock theme when it has none to offer.
 pub fn resolve(doc: &ThemeDoc, prefer_dark: bool) -> Colors {
-    let parsed = doc.pick(prefer_dark).and_then(|v| {
-        Some((parse_color(&v.bg)?, parse_color(&v.fg)?, parse_color(&v.accent)?))
-    });
+    let parsed = doc
+        .pick(prefer_dark)
+        .and_then(|v| Some((parse_color(&v.bg)?, parse_color(&v.fg)?, parse_color(&v.accent)?)));
     let Some((bg, fg, accent)) = parsed else {
         return Colors {
             base: tok::theme(prefer_dark),
@@ -359,13 +348,18 @@ mod tests {
 
     #[test]
     fn portable_json_round_trips() {
-        let json = r##"{"version":1,"name":"Dusk","dark":{"bg":"#1e1e2e","fg":"#cdd6f4","accent":"#89b4fa"}}"##;
+        let json =
+            r##"{"version":1,"name":"Dusk","dark":{"bg":"#1e1e2e","fg":"#cdd6f4","accent":"#89b4fa"}}"##;
         let t = import(json).unwrap();
         assert_eq!(t, preset("dusk").unwrap());
         assert_eq!(import(&t.to_json()).unwrap(), t);
-        assert!(import(r##"{"version":2,"name":"x","dark":{"bg":"#000","fg":"#fff","accent":"#f00"}}"##).is_err());
+        assert!(
+            import(r##"{"version":2,"name":"x","dark":{"bg":"#000","fg":"#fff","accent":"#f00"}}"##).is_err()
+        );
         assert!(import(r#"{"version":1,"name":"x"}"#).is_err());
-        assert!(import(r##"{"version":1,"name":"x","dark":{"bg":"nope","fg":"#fff","accent":"#f00"}}"##).is_err());
+        assert!(
+            import(r##"{"version":1,"name":"x","dark":{"bg":"nope","fg":"#fff","accent":"#f00"}}"##).is_err()
+        );
     }
 
     #[test]
@@ -382,7 +376,8 @@ mod tests {
         assert_eq!(t.dark, variant("#1a1b26", "#a9b1d6", "#7aa2f7"));
         assert!(t.light.is_none());
 
-        let light = from_omarchy("background = '#fdf6e3'\nforeground = '#586e75'\ncolor4 = '#268bd2'", "Sol").unwrap();
+        let light = from_omarchy("background = '#fdf6e3'\nforeground = '#586e75'\ncolor4 = '#268bd2'", "Sol")
+            .unwrap();
         assert_eq!(light.name, "Sol");
         assert_eq!(light.light, variant("#fdf6e3", "#586e75", "#268bd2"));
         assert!(from_omarchy("foreground = '#fff'", "x").is_err());

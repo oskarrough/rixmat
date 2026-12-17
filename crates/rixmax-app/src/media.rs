@@ -1,0 +1,199 @@
+//! What a message shows: Markdown text with safe links, inline images and
+//! animated GIFs decoded off the UI thread, and its time on the local clock.
+
+use crate::AppState;
+use crate::theme::Colors;
+use rixmax_sdk::{Backend, Media, Message, MessageKind};
+use rune::tok::{radius, type_};
+use rune::{Color, El, Image, ImageCache, LocalTime, TextStyle, Waker, col, el, text};
+use rune_kit::{Kit, Markdown, MarkdownStyle, PaletteSeed};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+
+/// The largest an inline image draws, in points.
+const MAX_W: f32 = 360.0;
+const MAX_H: f32 = 260.0;
+/// The box a loading image without known dimensions holds.
+const PLACEHOLDER: (f32, f32) = (240.0, 135.0);
+
+/// Decoded images by mxc URL, so a frame doesn't rehash bytes it already decoded.
+pub struct Images {
+    cache: ImageCache,
+    decoded: RefCell<HashMap<String, Image>>,
+}
+
+impl Default for Images {
+    fn default() -> Self {
+        Self::new(Arc::new(|| {}))
+    }
+}
+
+impl Images {
+    /// `waker` should be the app's, so a finished decode repaints.
+    pub fn new(waker: Waker) -> Self {
+        Self { cache: ImageCache::new(waker), decoded: RefCell::default() }
+    }
+
+    /// Forgets every decoded image, as when the account changes.
+    pub fn clear(&self) {
+        self.decoded.borrow_mut().clear();
+    }
+
+    /// The decoded image for `mxc_url`, starting the download or decode it still needs.
+    fn get(&self, backend: &dyn Backend, mxc_url: &str) -> Result<Option<Image>, String> {
+        if let Some(image) = self.decoded.borrow().get(mxc_url) {
+            return Ok(Some(image.clone()));
+        }
+        match backend.media(mxc_url) {
+            Media::Loading => Ok(None),
+            Media::Failed(e) => Err(e),
+            Media::Ready(bytes) => {
+                let image = self.cache.load(bytes);
+                self.decoded.borrow_mut().insert(mxc_url.to_owned(), image.clone());
+                Ok(Some(image))
+            }
+        }
+    }
+}
+
+impl AppState {
+    #[cfg(test)]
+    pub fn images_decoded(&self, mxc_url: &str) -> bool {
+        self.images.decoded.borrow().contains_key(mxc_url)
+    }
+}
+
+/// A message's content: Markdown for text, the picture itself for images.
+pub fn body(s: &AppState, m: &Message, t: Colors) -> El {
+    match &m.kind {
+        MessageKind::Image { mxc_url, width, height, .. } => {
+            inline_image(s, m, mxc_url, (*width, *height), t)
+        }
+        _ => markdown(&m.body, t),
+    }
+}
+
+fn inline_image(
+    s: &AppState,
+    m: &Message,
+    mxc_url: &str,
+    declared: (Option<u32>, Option<u32>),
+    t: Colors,
+) -> El {
+    let image = s.images.get(s.backend.as_ref(), mxc_url);
+    let decoded = image.as_ref().ok().and_then(Option::as_ref);
+    let natural = decoded.and_then(Image::size).map(|[w, h]| (w as f32, h as f32)).or(match declared {
+        (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
+        _ => None,
+    });
+    let (w, h) = natural.map_or(PLACEHOLDER, fit);
+    let frame = el()
+        .key(format!("img-{}", m.id))
+        .role("img")
+        .label(m.body.clone())
+        .w(w)
+        .h(h)
+        .radius(radius::MD)
+        .fill(t.control_off)
+        .border(1.0, t.card_border);
+    // The pixels fill in, and GIFs animate, as the decoder delivers frames;
+    // the alt text shows until then and whenever the image can't load.
+    let picture = match (decoded, &image) {
+        (Some(image), _) if image.error().is_none() => frame.pixels(image.pixels()),
+        (_, Err(e)) => frame.center().child(alt(&format!("{} · {e}", m.body), t)),
+        _ => frame.center().child(alt(&m.body, t)),
+    };
+    let caption = text(m.body.clone()).font(type_::LABEL).color(t.text_secondary).truncate().max_w(w);
+    col().gap(4.0).child(picture).child(caption)
+}
+
+fn alt(label: &str, t: Colors) -> El {
+    text(label.to_owned()).font(type_::LABEL).color(t.text_secondary).truncate().px(10.0)
+}
+
+/// Scales `(w, h)` down to fit the inline box, never up.
+fn fit((w, h): (f32, f32)) -> (f32, f32) {
+    let k = (MAX_W / w).min(MAX_H / h).min(1.0);
+    ((w * k).round().max(1.0), (h * k).round().max(1.0))
+}
+
+/// Markdown in the active theme: rune-kit's kit derived from the same three colours the rest of
+/// the window uses, with the app's tighter body text. Cached for the last colours seen.
+fn markdown(src: &str, t: Colors) -> El {
+    thread_local! {
+        static STYLE: RefCell<Option<([Color; 3], Rc<MarkdownStyle>)>> = const { RefCell::new(None) };
+    }
+    let key = [t.bg, t.text, t.accent];
+    let style = STYLE.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        match &*cell {
+            Some((k, style)) if *k == key => style.clone(),
+            _ => {
+                let kit = Kit::from_palette(PaletteSeed { bg: t.bg, fg: t.text, accent: t.accent });
+                let style = Rc::new(
+                    MarkdownStyle::from_kit(&kit)
+                        .body_font(TextStyle { line_height: 18.0, ..type_::BODY })
+                        .text(t.text)
+                        .link(t.accent)
+                        .paragraph_margin(0.0, 6.0),
+                );
+                *cell = Some((key, style.clone()));
+                style
+            }
+        }
+    });
+    Markdown::new(src)
+        .on_link_tx(|_: &mut AppState, url: &str, tx: &mut rune::Tx| {
+            if is_safe_link(url) {
+                let _ = tx.open_url(url);
+            }
+        })
+        .render(&style)
+}
+
+/// Only web links leave the app; `file:`, `javascript:` and app schemes stay put.
+pub fn is_safe_link(url: &str) -> bool {
+    url.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://")) && url.len() > 8
+}
+
+/// The message's time as HH:MM on this machine's clock.
+pub fn clock(m: &Message) -> String {
+    match m.timestamp_ms.and_then(|ms| i64::try_from(ms).ok()) {
+        Some(ms) => hh_mm(LocalTime::at(ms)),
+        None => m.time.clone(),
+    }
+}
+
+fn hh_mm(t: LocalTime) -> String {
+    format!("{:02}:{:02}", t.hour, t.minute)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_https_links_open() {
+        assert!(is_safe_link("https://spec.matrix.org"));
+        assert!(is_safe_link("HTTPS://example.org/a"));
+        for url in
+            ["http://example.org", "javascript:alert(1)", "file:///etc/passwd", "https://", "mxc://a/b"]
+        {
+            assert!(!is_safe_link(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn clock_uses_the_given_offset() {
+        assert_eq!(hh_mm(LocalTime::at_offset(0, 0)), "00:00");
+        assert_eq!(hh_mm(LocalTime::at_offset((13 * 60 + 7) * 60_000 + 59_999, 3600)), "14:07");
+        let preformatted = Message { time: "15:40".into(), ..Default::default() };
+        assert_eq!(clock(&preformatted), "15:40");
+    }
+
+    #[test]
+    fn images_shrink_to_fit_but_never_grow() {
+        assert_eq!(fit((480.0, 270.0)), (360.0, 203.0));
+        assert_eq!(fit((100.0, 1000.0)), (26.0, 260.0));
+        assert_eq!(fit((40.0, 30.0)), (40.0, 30.0));
+    }
+}

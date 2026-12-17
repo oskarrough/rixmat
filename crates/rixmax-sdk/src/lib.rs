@@ -5,11 +5,24 @@ pub mod gif;
 mod matrix;
 pub use matrix::MatrixBackend;
 
+use std::{collections::HashMap, sync::Arc};
+
+/// An image message's file, as far as the backend has got with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Media {
+    Loading,
+    /// Downloaded and, for encrypted rooms, decrypted.
+    Ready(Arc<[u8]>),
+    Failed(String),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum AuthState {
     #[default]
     SignedOut,
-    SigningIn { auth_url: String },
+    SigningIn {
+        auth_url: String,
+    },
     Restoring,
     SignedIn,
     Failed(String),
@@ -35,13 +48,7 @@ pub struct Features {
 
 impl Default for Features {
     fn default() -> Self {
-        Self {
-            spaces: true,
-            invites: true,
-            threads: true,
-            verify_banner: true,
-            debug_inspector: false,
-        }
+        Self { spaces: true, invites: true, threads: true, verify_banner: true, debug_inspector: false }
     }
 }
 
@@ -50,7 +57,10 @@ pub enum VerifyState {
     #[default]
     NeedsUnlock,
     /// Another of the user's devices asks to verify this one.
-    IncomingRequest { sender: String, flow_id: String },
+    IncomingRequest {
+        sender: String,
+        flow_id: String,
+    },
     /// Waiting on the other device or the homeserver.
     Waiting,
     ComparingEmojis(Vec<(String, String)>),
@@ -74,6 +84,10 @@ pub struct Room {
     pub unread: u32,
     pub encrypted: bool,
     pub is_dm: bool,
+    /// Unread messages that mention the user.
+    pub mentions: u32,
+    /// Text of the latest message, when known.
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +124,10 @@ pub struct Message {
     pub room_id: String,
     pub sender: String,
     pub body: String,
+    /// Preformatted time, for messages without a timestamp.
     pub time: String,
+    /// When the server received it; the app shows it in local time.
+    pub timestamp_ms: Option<u64>,
     pub thread_root: Option<String>,
     pub kind: MessageKind,
     pub reactions: Vec<Reaction>,
@@ -118,6 +135,18 @@ pub struct Message {
     pub thread_replies: u32,
     /// The event as received; only filled while `Features::debug_inspector` is on.
     pub raw_json: Option<String>,
+    /// Our own message the server hasn't acknowledged yet. It has no event ID, so nobody can
+    /// reply in a thread to it or react to it until it lands.
+    pub pending: bool,
+    /// Why the send queue gave up on our own message; it never reached the room.
+    pub failed: Option<String>,
+}
+
+impl Message {
+    /// Whether the server has it, so replies and reactions can point at it.
+    pub fn acknowledged(&self) -> bool {
+        !self.pending && self.failed.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -173,33 +202,27 @@ impl Snapshot {
     }
 
     pub fn timeline_messages(&self) -> Vec<&Message> {
-        let Some(room_id) = self.active_room.as_deref() else {
-            return Vec::new();
-        };
-        self.messages
-            .iter()
-            .filter(|m| m.room_id == room_id && m.thread_root.is_none())
-            .collect()
+        self.active_room.as_deref().map_or_else(Vec::new, |id| self.room_messages(id))
+    }
+
+    /// A room's main timeline, without thread replies.
+    pub fn room_messages(&self, room_id: &str) -> Vec<&Message> {
+        self.messages.iter().filter(|m| m.room_id == room_id && m.thread_root.is_none()).collect()
     }
 
     pub fn thread_reply_count(&self, root_id: &str) -> usize {
-        let loaded = self
-            .messages
-            .iter()
-            .filter(|m| m.thread_root.as_deref() == Some(root_id))
-            .count();
-        let reported = self
-            .messages
-            .iter()
-            .find(|m| m.id == root_id)
-            .map_or(0, |m| m.thread_replies as usize);
+        let loaded = self.messages.iter().filter(|m| m.thread_root.as_deref() == Some(root_id)).count();
+        let reported =
+            self.messages.iter().find(|m| m.id == root_id).map_or(0, |m| m.thread_replies as usize);
         loaded.max(reported)
     }
 
     pub fn thread_messages(&self) -> Vec<&Message> {
-        let Some(root_id) = self.active_thread.as_deref() else {
-            return Vec::new();
-        };
+        self.active_thread.as_deref().map_or_else(Vec::new, |root| self.thread_of(root))
+    }
+
+    /// A thread's root followed by its loaded replies.
+    pub fn thread_of(&self, root_id: &str) -> Vec<&Message> {
         self.messages
             .iter()
             .filter(|m| m.id == root_id || m.thread_root.as_deref() == Some(root_id))
@@ -209,13 +232,26 @@ impl Snapshot {
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Action {
-    SignIn { homeserver: String },
-    SignInPassword { homeserver: String, username: String, password: String },
+    SignIn {
+        homeserver: String,
+    },
+    SignInPassword {
+        homeserver: String,
+        username: String,
+        password: String,
+    },
     CancelSignIn,
     SignOut,
     SelectSpace(Option<String>),
     SelectRoom(String),
     OpenThread(Option<String>),
+    /// Keeps a room's timeline (or one thread) loaded while it isn't the active
+    /// one, as for a popout window; `pinned: false` lets it go again.
+    Pin {
+        room_id: String,
+        thread_root: Option<String>,
+        pinned: bool,
+    },
     AcceptInvite(String),
     DeclineInvite(String),
     SendMessage {
@@ -289,6 +325,7 @@ impl std::fmt::Debug for Action {
             Self::SelectSpace { .. } => "SelectSpace",
             Self::SelectRoom { .. } => "SelectRoom",
             Self::OpenThread { .. } => "OpenThread",
+            Self::Pin { .. } => "Pin",
             Self::AcceptInvite { .. } => "AcceptInvite",
             Self::DeclineInvite { .. } => "DeclineInvite",
             Self::SendMessage { .. } => "SendMessage",
@@ -312,11 +349,18 @@ impl std::fmt::Debug for Action {
 pub trait Backend {
     fn snapshot(&self) -> Snapshot;
     fn dispatch(&mut self, action: Action);
+    /// The file behind an image message's `mxc_url`. The first ask starts a
+    /// download and answers `Loading`; the backend wakes the UI when it lands.
+    fn media(&self, mxc_url: &str) -> Media;
 }
+
+/// The GIF fake image messages show, so headless renders have a real image.
+pub const FAKE_GIF: &[u8] = include_bytes!("../assets/ship-it.gif");
 
 pub struct FakeBackend {
     state: Snapshot,
     next_msg: u64,
+    media: HashMap<String, Arc<[u8]>>,
 }
 
 impl Default for FakeBackend {
@@ -338,10 +382,10 @@ impl FakeBackend {
             ],
             active_space: None,
             rooms: vec![
-                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), unread: 2, encrypted: true, is_dm: false },
-                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), unread: 0, encrypted: true, is_dm: false },
-                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), unread: 1, encrypted: true, is_dm: true },
-                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false },
+                Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), unread: 2, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None },
+                Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()) },
+                Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), unread: 0, encrypted: false, is_dm: false, mentions: 0, preview: None },
             ],
             invites: vec![Invite {
                 room_id: "r-rune".into(),
@@ -363,7 +407,7 @@ impl FakeBackend {
                     id: "m2".into(),
                     room_id: "r-general".into(),
                     sender: "@oskar:matrix.org".into(),
-                    body: "Nice. Can we toggle spaces and threads on and off cleanly?".into(),
+                    body: "Nice. Can we toggle **spaces** and *threads* on and off cleanly? See [the spec](https://spec.matrix.org).".into(),
                     time: "15:42".into(),
                     thread_root: None,
                     reactions: vec![Reaction { key: "🎉".into(), count: 2, by_me: false }],
@@ -387,8 +431,8 @@ impl FakeBackend {
                     kind: MessageKind::Image {
                         mxc_url: "mxc://fake/ship-it".into(),
                         mime: Some("image/gif".into()),
-                        width: Some(480),
-                        height: Some(270),
+                        width: Some(240),
+                        height: Some(135),
                     },
                     ..Default::default()
                 },
@@ -405,10 +449,10 @@ impl FakeBackend {
             active_thread: Some("m2".into()),
             last_error: None,
         };
-        Self { state, next_msg: 10 }
+        let media = HashMap::from([("mxc://fake/ship-it".to_owned(), Arc::from(FAKE_GIF))]);
+        Self { state, next_msg: 10, media }
     }
 }
-
 
 fn fake_event_json(m: &Message) -> String {
     serde_json::to_string_pretty(&serde_json::json!({
@@ -424,10 +468,8 @@ fn fake_event_json(m: &Message) -> String {
 impl FakeBackend {
     /// Pretends another of the user's devices asked to verify this one.
     pub fn incoming_verification(&mut self, sender: &str) {
-        self.state.verify = VerifyState::IncomingRequest {
-            sender: sender.into(),
-            flow_id: "fake-flow".into(),
-        };
+        self.state.verify =
+            VerifyState::IncomingRequest { sender: sender.into(), flow_id: "fake-flow".into() };
     }
 
     fn next_id(&mut self) -> String {
@@ -447,6 +489,13 @@ impl Backend for FakeBackend {
         state
     }
 
+    fn media(&self, mxc_url: &str) -> Media {
+        match self.media.get(mxc_url) {
+            Some(bytes) => Media::Ready(bytes.clone()),
+            None => Media::Failed("No such fake media".into()),
+        }
+    }
+
     fn dispatch(&mut self, action: Action) {
         match action {
             Action::SignIn { .. } | Action::SignInPassword { .. } => *self = Self::new(),
@@ -454,23 +503,16 @@ impl Backend for FakeBackend {
             Action::CancelVerification => self.state.verify = VerifyState::NeedsUnlock,
             Action::MismatchEmojis => {
                 if matches!(self.state.verify, VerifyState::ComparingEmojis(_)) {
-                    self.state.verify = VerifyState::Failed("Verification stopped: The short auth strings did not match".into());
+                    self.state.verify = VerifyState::Failed(
+                        "Verification stopped: The short auth strings did not match".into(),
+                    );
                 }
             }
             Action::SelectSpace(space_id) => {
                 self.state.active_space = space_id;
-                let visible: Vec<String> = self
-                    .state
-                    .visible_rooms()
-                    .into_iter()
-                    .map(|r| r.id.clone())
-                    .collect();
-                if !self
-                    .state
-                    .active_room
-                    .as_ref()
-                    .is_some_and(|id| visible.contains(id))
-                {
+                let visible: Vec<String> =
+                    self.state.visible_rooms().into_iter().map(|r| r.id.clone()).collect();
+                if !self.state.active_room.as_ref().is_some_and(|id| visible.contains(id)) {
                     self.state.active_room = visible.first().cloned();
                     self.state.active_thread = None;
                 }
@@ -485,6 +527,8 @@ impl Backend for FakeBackend {
             Action::OpenThread(root_id) => {
                 self.state.active_thread = root_id;
             }
+            // Fake rooms keep every message loaded anyway.
+            Action::Pin { .. } => {}
             Action::AcceptInvite(room_id) => {
                 if let Some(pos) = self.state.invites.iter().position(|i| i.room_id == room_id) {
                     let inv = self.state.invites.remove(pos);
@@ -495,6 +539,8 @@ impl Backend for FakeBackend {
                         unread: 0,
                         encrypted: true,
                         is_dm: false,
+                        mentions: 0,
+                        preview: None,
                     });
                     self.state.active_room = Some(inv.room_id);
                     self.state.active_thread = None;
@@ -524,12 +570,9 @@ impl Backend for FakeBackend {
                     return;
                 }
                 let kind = if mime.starts_with("image/") {
-                    MessageKind::Image {
-                        mxc_url: format!("mxc://fake/{}", self.next_msg),
-                        mime: Some(mime),
-                        width,
-                        height,
-                    }
+                    let mxc_url = format!("mxc://fake/{}", self.next_msg);
+                    self.media.insert(mxc_url.clone(), Arc::from(bytes));
+                    MessageKind::Image { mxc_url, mime: Some(mime), width, height }
                 } else {
                     MessageKind::Other
                 };
@@ -578,6 +621,8 @@ impl Backend for FakeBackend {
                     unread: 0,
                     encrypted,
                     is_dm: false,
+                    mentions: 0,
+                    preview: None,
                 });
                 self.state.active_room = Some(id);
                 self.state.active_thread = None;
@@ -592,7 +637,8 @@ impl Backend for FakeBackend {
                 self.state.spaces.push(Space { id, name: name.to_owned(), badge });
             }
             Action::InviteUser { .. } => {}
-            Action::AcceptVerification if !matches!(self.state.verify, VerifyState::IncomingRequest { .. }) => {}
+            Action::AcceptVerification
+                if !matches!(self.state.verify, VerifyState::IncomingRequest { .. }) => {}
             Action::StartEmojiVerify | Action::AcceptVerification => {
                 self.state.verify = VerifyState::ComparingEmojis(vec![
                     ("🐱".into(), "Cat".into()),
@@ -618,7 +664,6 @@ impl Backend for FakeBackend {
             Action::DismissError => self.state.last_error = None,
         }
     }
-
 }
 
 #[cfg(test)]
@@ -627,7 +672,9 @@ mod tests {
     #[test]
     fn debug_redacts_secrets() {
         let password = Action::SignInPassword {
-            homeserver: "localhost".into(), username: "test".into(), password: "secret".into(),
+            homeserver: "localhost".into(),
+            username: "test".into(),
+            password: "secret".into(),
         };
         assert!(!format!("{password:?}").contains("secret"));
         let action = Action::UnlockWithKey("secret".into());
@@ -649,7 +696,11 @@ mod tests {
     #[test]
     fn fake_toggles_reactions() {
         let mut fake = FakeBackend::new();
-        let react = || Action::ToggleReaction { room_id: "r-general".into(), event_id: "m1".into(), key: "👍".into() };
+        let react = || Action::ToggleReaction {
+            room_id: "r-general".into(),
+            event_id: "m1".into(),
+            key: "👍".into(),
+        };
         fake.dispatch(react());
         let m1 = |f: &FakeBackend| f.snapshot().messages[0].reactions.clone();
         assert_eq!(m1(&fake), vec![Reaction { key: "👍".into(), count: 1, by_me: true }]);
@@ -677,7 +728,11 @@ mod tests {
         assert_eq!((space.name.as_str(), space.badge.as_str()), ("work", "W"));
         fake.dispatch(Action::CreateRoom { name: " ".into(), encrypted: true, space_id: None });
         assert_eq!(fake.snapshot().rooms.len(), 4);
-        fake.dispatch(Action::CreateRoom { name: "#ops".into(), encrypted: true, space_id: Some(space.id.clone()) });
+        fake.dispatch(Action::CreateRoom {
+            name: "#ops".into(),
+            encrypted: true,
+            space_id: Some(space.id.clone()),
+        });
         fake.dispatch(Action::SelectSpace(Some(space.id)));
         let snap = fake.snapshot();
         let rooms = snap.visible_rooms();
@@ -707,8 +762,31 @@ mod tests {
         let sent = snap.messages.last().unwrap();
         assert_eq!(sent.body, "cat.png");
         assert_eq!(sent.thread_root.as_deref(), Some("m2"));
-        assert!(matches!(&sent.kind, MessageKind::Image { width: Some(640), height: Some(480), mime: Some(m), .. } if m == "image/png"));
+        assert!(
+            matches!(&sent.kind, MessageKind::Image { width: Some(640), height: Some(480), mime: Some(m), .. } if m == "image/png")
+        );
         assert_eq!(snap.thread_reply_count("m2"), 2);
+    }
+
+    #[test]
+    fn fake_serves_image_bytes_including_sent_ones() {
+        let mut fake = FakeBackend::new();
+        assert_eq!(fake.media("mxc://fake/ship-it"), Media::Ready(Arc::from(FAKE_GIF)));
+        assert!(matches!(fake.media("mxc://fake/missing"), Media::Failed(_)));
+        fake.dispatch(Action::SendAttachment {
+            room_id: "r-general".into(),
+            filename: "a.gif".into(),
+            mime: "image/gif".into(),
+            bytes: b"GIF89a".to_vec(),
+            width: None,
+            height: None,
+            body: String::new(),
+            thread_root: None,
+        });
+        let MessageKind::Image { mxc_url, .. } = fake.snapshot().messages.last().unwrap().kind.clone() else {
+            panic!("sent an image");
+        };
+        assert_eq!(fake.media(&mxc_url), Media::Ready(Arc::from(&b"GIF89a"[..])));
     }
 
     #[test]

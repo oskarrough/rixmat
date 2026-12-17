@@ -119,7 +119,8 @@ mod tests {
         let path = dir.path().join("rixmax/prefs.json");
         assert_eq!(load(&path).unwrap(), Prefs::default());
 
-        let custom = theme::import("background = '#101010'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
+        let custom =
+            theme::import("background = '#101010'\nforeground = '#eeeeee'\naccent = '#ff8800'").unwrap();
         let features = Features { debug_inspector: true, spaces: false, ..Features::default() };
         save(&path, &Prefs::new(&custom, &features)).unwrap();
 

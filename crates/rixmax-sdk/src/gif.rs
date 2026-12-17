@@ -25,7 +25,7 @@ pub struct GifResult {
     pub size: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GifClient {
     http: reqwest::Client,
     api_key: Option<String>,
@@ -33,15 +33,27 @@ pub struct GifClient {
     max_bytes: u64,
 }
 
+/// Never prints the API key.
+impl std::fmt::Debug for GifClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GifClient")
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("base_url", &self.base_url)
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A request error without its URL, whose query can carry the API key.
+fn failed(what: &str, e: reqwest::Error) -> String {
+    format!("{what}: {}", e.without_url())
+}
+
 impl GifClient {
     /// `None` uses the keyless Raycast proxy; `Some(key)` the official Giphy API.
     pub fn new(api_key: Option<String>) -> Self {
         let api_key = api_key.filter(|k| !k.trim().is_empty());
-        let base_url = if api_key.is_some() {
-            GIPHY_SEARCH_URL
-        } else {
-            RAYCAST_PROXY_URL
-        };
+        let base_url = if api_key.is_some() { GIPHY_SEARCH_URL } else { RAYCAST_PROXY_URL };
         Self {
             http: reqwest::Client::new(),
             api_key,
@@ -83,28 +95,15 @@ impl GifClient {
         Ok(url)
     }
 
-    pub async fn search(
-        &self,
-        query: &str,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<GifResult>, String> {
+    pub async fn search(&self, query: &str, limit: usize, offset: usize) -> Result<Vec<GifResult>, String> {
         let url = self.search_url(query, limit, offset)?;
         check_url(url.as_str())?;
-        let resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| format!("GIF search failed: {e}"))?;
+        let resp = self.http.get(url).send().await.map_err(|e| failed("GIF search failed", e))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("GIF search failed: HTTP {status}"));
         }
-        let body = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("GIF search failed: {e}"))?;
+        let body = resp.bytes().await.map_err(|e| failed("GIF search failed", e))?;
         parse_search_response(&body)
     }
 
@@ -112,12 +111,7 @@ impl GifClient {
     /// and anything over the size cap.
     pub async fn fetch_bytes(&self, url: &str) -> Result<Vec<u8>, String> {
         check_url(url)?;
-        let mut resp = self
-            .http
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| format!("GIF download failed: {e}"))?;
+        let mut resp = self.http.get(url).send().await.map_err(|e| failed("GIF download failed", e))?;
         let status = resp.status();
         if !status.is_success() {
             return Err(format!("GIF download failed: HTTP {status}"));
@@ -128,11 +122,7 @@ impl GifClient {
             return Err(too_large(self.max_bytes));
         }
         let mut out = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("GIF download failed: {e}"))?
-        {
+        while let Some(chunk) = resp.chunk().await.map_err(|e| failed("GIF download failed", e))? {
             if (out.len() + chunk.len()) as u64 > self.max_bytes {
                 return Err(too_large(self.max_bytes));
             }
@@ -243,10 +233,7 @@ fn parse_search_response(body: &[u8]) -> Result<Vec<GifResult>, String> {
         .into_iter()
         .filter(|g| !g.is_sticker)
         .map(|g| {
-            let alt_text = g
-                .alt_text
-                .filter(|a| !a.trim().is_empty())
-                .unwrap_or_else(|| g.title.clone());
+            let alt_text = g.alt_text.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| g.title.clone());
             let o = &g.images.original;
             let preview_url = g
                 .images
@@ -255,16 +242,8 @@ fn parse_search_response(body: &[u8]) -> Result<Vec<GifResult>, String> {
                 .or(g.images.fixed_width.as_ref())
                 .map_or_else(|| o.url.clone(), |p| p.url.clone());
             GifResult {
-                width: o
-                    .width
-                    .as_ref()
-                    .and_then(NumOrStr::as_u64)
-                    .map(|n| n as u32),
-                height: o
-                    .height
-                    .as_ref()
-                    .and_then(NumOrStr::as_u64)
-                    .map(|n| n as u32),
+                width: o.width.as_ref().and_then(NumOrStr::as_u64).map(|n| n as u32),
+                height: o.height.as_ref().and_then(NumOrStr::as_u64).map(|n| n as u32),
                 size: o.size.as_ref().and_then(NumOrStr::as_u64),
                 original_url: o.url.clone(),
                 preview_url,
@@ -330,9 +309,7 @@ mod tests {
                     buf.extend_from_slice(&tmp[..n]);
                 }
                 let req = String::from_utf8_lossy(&buf);
-                log.lock()
-                    .unwrap()
-                    .push(req.lines().next().unwrap_or_default().to_owned());
+                log.lock().unwrap().push(req.lines().next().unwrap_or_default().to_owned());
                 let head = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
                     body.len()
@@ -360,41 +337,27 @@ mod tests {
         let (base, seen) = mock(SAMPLE.into(), "application/json").await;
         let client = GifClient::new(None).with_base_url(format!("{base}/api/giphy"));
         client.search("happy cat", 10, 20).await.unwrap();
-        assert_eq!(
-            seen.lock().unwrap()[0],
-            "GET /api/giphy?q=happy+cat&limit=10&offset=20 HTTP/1.1"
-        );
+        assert_eq!(seen.lock().unwrap()[0], "GET /api/giphy?q=happy+cat&limit=10&offset=20 HTTP/1.1");
         assert_eq!(GifClient::new(None).base_url(), RAYCAST_PROXY_URL);
     }
 
     #[tokio::test]
     async fn official_api_query_carries_key() {
         let (base, seen) = mock(SAMPLE.into(), "application/json").await;
-        let client =
-            GifClient::new(Some("KEY".into())).with_base_url(format!("{base}/v1/gifs/search"));
+        let client = GifClient::new(Some("KEY".into())).with_base_url(format!("{base}/v1/gifs/search"));
         client.search("dog", 5, 0).await.unwrap();
         assert_eq!(
             seen.lock().unwrap()[0],
             "GET /v1/gifs/search?api_key=KEY&q=dog&limit=5&offset=0 HTTP/1.1"
         );
-        assert_eq!(
-            GifClient::new(Some("K".into())).base_url(),
-            GIPHY_SEARCH_URL
-        );
-        assert_eq!(
-            GifClient::new(Some(" ".into())).base_url(),
-            RAYCAST_PROXY_URL
-        );
+        assert_eq!(GifClient::new(Some("K".into())).base_url(), GIPHY_SEARCH_URL);
+        assert_eq!(GifClient::new(Some(" ".into())).base_url(), RAYCAST_PROXY_URL);
     }
 
     #[tokio::test]
     async fn filters_stickers_and_falls_back_to_title() {
         let (base, _) = mock(SAMPLE.into(), "application/json").await;
-        let got = GifClient::new(None)
-            .with_base_url(base)
-            .search("x", 10, 0)
-            .await
-            .unwrap();
+        let got = GifClient::new(None).with_base_url(base).search("x", 10, 0).await.unwrap();
         assert_eq!(got.len(), 2);
         assert_eq!(
             got[0],
@@ -412,10 +375,7 @@ mod tests {
         assert_eq!(got[1].id, "b");
         assert_eq!(got[1].alt_text, "Dog GIF");
         assert_eq!(got[1].preview_url, "https://x/b.gif");
-        assert_eq!(
-            (got[1].width, got[1].height, got[1].size),
-            (Some(200), Some(100), None)
-        );
+        assert_eq!((got[1].width, got[1].height, got[1].size), (Some(200), Some(100), None));
     }
 
     #[tokio::test]
@@ -424,36 +384,35 @@ mod tests {
         let (base, _) = mock(gif.clone(), "image/gif").await;
         let url = format!("{base}/a.gif");
         assert_eq!(GifClient::new(None).fetch_bytes(&url).await.unwrap(), gif);
-        let err = GifClient::new(None)
-            .with_max_bytes(4)
-            .fetch_bytes(&url)
-            .await
-            .unwrap_err();
+        let err = GifClient::new(None).with_max_bytes(4).fetch_bytes(&url).await.unwrap_err();
         assert!(err.contains("larger"), "{err}");
     }
 
     #[tokio::test]
     async fn fetch_bytes_refuses_plain_http_off_loopback() {
-        let err = GifClient::new(None)
-            .fetch_bytes("http://example.com/a.gif")
-            .await
-            .unwrap_err();
+        let err = GifClient::new(None).fetch_bytes("http://example.com/a.gif").await.unwrap_err();
         assert!(err.contains("https only"), "{err}");
-        assert!(
-            GifClient::new(None)
-                .fetch_bytes("ftp://x/a.gif")
-                .await
-                .is_err()
-        );
+        assert!(GifClient::new(None).fetch_bytes("ftp://x/a.gif").await.is_err());
+    }
+
+    #[test]
+    fn debug_hides_the_api_key() {
+        let shown = format!("{:?}", GifClient::new(Some("SECRET-KEY".into())));
+        assert!(!shown.contains("SECRET-KEY") && shown.contains("<redacted>"), "{shown}");
+    }
+
+    #[tokio::test]
+    async fn errors_never_carry_the_api_key() {
+        // Nothing listens on port 9, so the request fails with a connect error.
+        let client = GifClient::new(Some("SECRET-KEY".into())).with_base_url("http://127.0.0.1:9/search");
+        let err = client.search("cats", 1, 0).await.unwrap_err();
+        assert!(err.starts_with("GIF search failed") && !err.contains("SECRET-KEY"), "{err}");
     }
 
     #[test]
     fn gif_command() {
         assert_eq!(parse_gif_command("/gif cats"), Some("cats"));
-        assert_eq!(
-            parse_gif_command("  /gif   happy dance  "),
-            Some("happy dance")
-        );
+        assert_eq!(parse_gif_command("  /gif   happy dance  "), Some("happy dance"));
         assert_eq!(parse_gif_command("/gif"), None);
         assert_eq!(parse_gif_command("/gif   "), None);
         assert_eq!(parse_gif_command("/giffy cats"), None);

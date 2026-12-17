@@ -1,0 +1,255 @@
+//! A room or a thread in its own slim native window. It shares `AppState`
+//! with the main window, pins its target in the backend so it stays live
+//! while the main window moves on, and has a composer of its own.
+
+use crate::{AppState, COMPOSER_H, field, message_row, pill_btn, theme};
+use rixmax_sdk::Action;
+use rune::tok::type_;
+use rune::{
+    Cx, El, ScrollSpec, SharedWindowSpec, TextEdit, Tx, WindowHandle, col, hairline, row, spacer, text,
+};
+
+const SIZE: (f32, f32) = (460.0, 640.0);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    Room(String),
+    Thread { room_id: String, root: String },
+}
+
+impl Target {
+    fn key(&self) -> String {
+        match self {
+            Self::Room(room_id) => format!("popout:{room_id}"),
+            Self::Thread { root, .. } => format!("popout-thread:{root}"),
+        }
+    }
+
+    fn room_id(&self) -> &str {
+        match self {
+            Self::Room(room_id) | Self::Thread { room_id, .. } => room_id,
+        }
+    }
+
+    fn thread_root(&self) -> Option<&str> {
+        match self {
+            Self::Room(_) => None,
+            Self::Thread { root, .. } => Some(root),
+        }
+    }
+
+    fn pin(&self, pinned: bool) -> Action {
+        Action::Pin {
+            room_id: self.room_id().to_owned(),
+            thread_root: self.thread_root().map(str::to_owned),
+            pinned,
+        }
+    }
+}
+
+pub struct Popout {
+    key: String,
+    pub target: Target,
+    pub draft: TextEdit,
+    /// `None` until the window opens; headless runs never get one.
+    handle: Option<WindowHandle>,
+}
+
+impl Popout {
+    /// Closes the window, as on sign-out; its pin goes with the old session.
+    pub fn close(self) {
+        if let Some(handle) = self.handle {
+            handle.close();
+        }
+    }
+}
+
+impl AppState {
+    /// Opens `target` in its own window, or brings its open window forward.
+    pub fn pop_out(&mut self, target: Target, tx: &mut Tx) {
+        let key = target.key();
+        if let Some(handle) = self.popout(&key).and_then(|p| p.handle.as_ref()).filter(|h| !h.is_closed()) {
+            return handle.focus();
+        }
+        self.popouts.retain(|p| p.key != key);
+        self.dispatch(target.pin(true));
+        let title = format!("{} · RIXMAX", self.popout_title(&target));
+        let spec =
+            SharedWindowSpec::new(key.clone(), title, SIZE, view).min_size((320.0, 280.0)).on_close(closed);
+        let handle = Some(tx.open_shared_window(spec));
+        self.popouts.push(Popout { key, target, draft: TextEdit::default(), handle });
+    }
+
+    fn popout(&self, key: &str) -> Option<&Popout> {
+        self.popouts.iter().find(|p| p.key == key)
+    }
+
+    fn popout_title(&self, target: &Target) -> String {
+        let room = self
+            .snap
+            .rooms
+            .iter()
+            .find(|r| r.id == target.room_id())
+            .map_or_else(|| target.room_id().to_owned(), |r| r.name.clone());
+        match target {
+            Target::Room(_) => room,
+            Target::Thread { .. } => format!("Thread in {room}"),
+        }
+    }
+
+    fn send_popout(&mut self, key: &str) {
+        let Some(p) = self.popouts.iter_mut().find(|p| p.key == key) else {
+            return;
+        };
+        let body = p.draft.text.clone();
+        if body.trim().is_empty() {
+            return;
+        }
+        p.draft.replace_text("");
+        let action = Action::SendMessage {
+            room_id: p.target.room_id().to_owned(),
+            body,
+            thread_root: p.target.thread_root().map(str::to_owned),
+        };
+        self.dispatch(action);
+    }
+}
+
+fn closed(s: &mut AppState, tx: &mut Tx) {
+    let Some(key) = tx.window_key().map(str::to_owned) else {
+        return;
+    };
+    if let Some(i) = s.popouts.iter().position(|p| p.key == key) {
+        let popout = s.popouts.remove(i);
+        s.dispatch(popout.target.pin(false));
+    }
+}
+
+/// The popout window's view: whichever popout this window's key names.
+fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let key = cx.window_key().unwrap_or_default().to_owned();
+    window(s, &key, cx.system_dark())
+}
+
+pub fn window(s: &AppState, key: &str, dark: bool) -> El {
+    let t = theme::resolve(&s.theme, dark);
+    let Some(p) = s.popout(key) else {
+        return col().w_full().h_full().fill(t.bg).center().child(text("Closed").color(t.text_secondary));
+    };
+    let messages = match &p.target {
+        Target::Room(room_id) => s.snap.room_messages(room_id),
+        Target::Thread { root, .. } => s.snap.thread_of(root),
+    };
+    let feed = col()
+        .w_full()
+        .gap(10.0)
+        .padding(14.0)
+        .children(messages.into_iter().map(|m| message_row(s, m, true, t)));
+
+    let send_key = key.to_owned();
+    let submit_key = key.to_owned();
+    let edit_key = key.to_owned();
+    let placeholder = match p.target {
+        Target::Room(_) => format!("Message {}", s.popout_title(&p.target)),
+        Target::Thread { .. } => "Reply in thread".into(),
+    };
+    let composer = row()
+        .key("popout-composer")
+        .w_full()
+        .padding(12.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            field(&p.draft, "popout-input", "Message", placeholder, t)
+                .grow(1.0)
+                .shrink()
+                .on_edit_opt(move |s: &mut AppState| {
+                    s.popouts.iter_mut().find(|p| p.key == edit_key).map(|p| &mut p.draft)
+                })
+                .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key)),
+        )
+        .child(
+            pill_btn("popout-send", "Send", true, t)
+                .h(COMPOSER_H)
+                .px(14.0)
+                .on_press(move |s: &mut AppState| s.send_popout(&send_key)),
+        );
+
+    col()
+        .key("popout")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .child(
+            row()
+                .w_full()
+                .h(42.0)
+                .px(14.0)
+                .center_y()
+                .child(text(s.popout_title(&p.target)).font(type_::TITLE).color(t.text).shrink().truncate())
+                .child(spacer()),
+        )
+        .child(hairline(t.card_border))
+        .child(
+            col()
+                .key("popout-scroll")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: true })
+                .child(feed),
+        )
+        .child(hairline(t.card_border))
+        .child(composer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view as main_view;
+    use rune::{Env, Runtime};
+
+    /// The main window until a popout opens, then that popout's window.
+    fn either(s: &AppState, cx: &mut Cx<AppState>) -> El {
+        match s.popouts.first() {
+            None => main_view(s, cx),
+            Some(p) => window(s, &p.key, true),
+        }
+    }
+
+    #[test]
+    fn room_popout_stays_on_its_room_and_sends_there() {
+        let mut rt = Runtime::new(AppState::default(), either, (480.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("popout-room");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.popouts.len(), 1);
+        assert_eq!(rt.state.popouts[0].target, Target::Room("r-general".into()));
+        assert!(rt.find("popout").is_some() && rt.find("msg-m1").is_some());
+
+        rt.state.dispatch(Action::SelectRoom("r-maya".into()));
+        rt.state.popouts[0].draft.replace_text("from the popout");
+        rt.click("popout-send");
+        rt.frame(2.0 / 60.0);
+        let sent = rt.state.snap.messages.last().unwrap();
+        assert_eq!((sent.room_id.as_str(), sent.body.as_str()), ("r-general", "from the popout"));
+        assert!(rt.state.popouts[0].draft.text.is_empty());
+        assert!(rt.find("msg-m1").is_some(), "popout keeps its room after the main window moves");
+    }
+
+    #[test]
+    fn thread_popout_replies_into_its_thread() {
+        let mut rt = Runtime::new(AppState::default(), either, (480.0, 640.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.click("popout-thread");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.popouts[0].target,
+            Target::Thread { room_id: "r-general".into(), root: "m2".into() }
+        );
+        assert!(rt.find("msg-m2").is_some() && rt.find("msg-m3").is_some());
+        rt.state.popouts[0].draft.replace_text("threaded");
+        rt.click("popout-send");
+        assert_eq!(rt.state.snap.thread_reply_count("m2"), 2);
+    }
+}

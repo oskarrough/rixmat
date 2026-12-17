@@ -56,14 +56,19 @@ Leave the Homeserver box as `matrix.org` and click "Sign in in browser". Your br
 
 RIXMAX remembers you next time. Click "Sign out" at the top right to forget you.
 
-Your saved sign-in and messages live in `~/.local/share/rixmax`. Delete that folder to start fresh.
+Your sign-in is kept in your computer's password store (Keychain on a Mac, the system keyring on Linux). Messages live in `~/.local/share/rixmax`. Sign out and delete that folder to start fresh. On a computer without a password store, start RIXMAX with `RIXMAX_INSECURE_SESSION_FILE=1` to keep the sign-in in that folder instead.
 
 ## Using it
 
 - The buttons at the top turn Spaces, Invites, Threads, the Verify banner and Debug on and off.
 - The `+` next to "Rooms" makes a room (encrypted unless you untick it) or a space.
 - Type a Matrix ID like `@bob:localhost` in the Invite box at the top of a room and press Enter.
+- Messages show **bold**, *italic*, lists and links. Links open in your browser, and only `https://` ones.
+- Pictures and GIFs show right in the conversation, and GIFs move. Times are in your own time zone.
 - Click `+👍` under a message to react, or a reaction to add or take back yours.
+- Your own message says "Sending…" until the server has it, and "Not sent" in red if it never got there. You can't react to it or reply in a thread until it's sent.
+- "Pop out" at the top of a room or a thread opens it in its own window. It keeps showing that room while you move around in the main window, and has its own message box.
+- When a direct message or a mention arrives in a room you're not looking at, your computer shows a notification. Click it to open that room.
 - Type `/gif cats` and press Enter to pick a GIF. Set `GIPHY_API_KEY` to search Giphy directly.
 - With Debug on, click a message to see the raw event.
 - Press Ctrl-K (⌘K on a Mac), or click "Search" at the top, to jump to a room, space or person, or run an action. Start with `#` for rooms and spaces, `@` for people, `!` for actions. Arrow keys pick, Enter runs, Escape closes.
@@ -76,6 +81,14 @@ A theme is three colours per appearance; RIXMAX works out the rest and keeps tex
 ```
 
 Add a `"light"` variant beside `"dark"` to follow the system appearance. Your theme and which panels are on are saved in `~/.local/share/rixmax/prefs.json`; `--fake` never saves.
+
+## Checking a change
+
+```sh
+./scripts/check.sh
+```
+
+This checks the formatting, runs the linter (`unwrap`, `expect` and `dbg!` aren't allowed outside tests) and runs every test. It has to pass before a change goes in.
 
 ## Checking it against the test server
 

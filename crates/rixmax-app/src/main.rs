@@ -1,20 +1,23 @@
 #![forbid(unsafe_code)]
 
 mod gif_picker;
+mod media;
+mod notify;
 mod palette;
+mod popout;
 mod prefs;
 mod signin;
 mod theme;
 
 use gif_picker::GifPicker;
 use rixmax_sdk::{
-    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, MessageKind, Snapshot, VerifyState,
+    Action, AuthState, Backend, FakeBackend, Feature, MatrixBackend, Message, Snapshot, VerifyState,
     gif::parse_gif_command,
 };
 use rune::tok::{radius, type_};
 use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, hairline,
-    row, spacer, text, text_input,
+    Align, App, AppHandle, AppSpec, Color, Cursor, Cx, El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el,
+    hairline, row, spacer, text, text_input,
 };
 use std::path::PathBuf;
 use theme::{Colors, ThemeDoc};
@@ -43,6 +46,11 @@ struct AppState {
     theme: ThemeDoc,
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
     prefs_path: Option<PathBuf>,
+    images: media::Images,
+    popouts: Vec<popout::Popout>,
+    notifier: notify::Notifier,
+    /// Whether the window has focus, so the open room doesn't notify.
+    focused: bool,
 }
 
 impl Default for AppState {
@@ -71,6 +79,10 @@ impl AppState {
             palette: palette::Palette::default(),
             theme: ThemeDoc::default(),
             prefs_path: None,
+            images: media::Images::default(),
+            popouts: Vec::new(),
+            notifier: notify::Notifier::default(),
+            focused: true,
         }
     }
 
@@ -159,14 +171,44 @@ impl AppState {
     }
 
     fn react(&mut self, event_id: String, key: &str) {
-        let Some(room_id) = self.snap.active_room.clone() else {
+        let Some(m) = self.snap.messages.iter().find(|m| m.id == event_id && m.acknowledged()) else {
             return;
         };
+        let room_id = m.room_id.clone();
         self.dispatch(Action::ToggleReaction { room_id, event_id, key: key.into() });
     }
 
     fn refresh(&mut self) {
+        let before = account(&self.snap).map(str::to_owned);
         self.snap = self.backend.snapshot();
+        if before.is_some() && account(&self.snap) != before.as_deref() {
+            self.forget_account();
+        }
+        let notes = self.notifier.diff(&self.snap, self.focused);
+        if self.handle.is_some() {
+            notify::post(notes);
+        }
+    }
+
+    /// Drops everything typed, opened or loaded for the account that just left,
+    /// so none of it shows to the next one.
+    fn forget_account(&mut self) {
+        for edit in [
+            &mut self.draft,
+            &mut self.thread_draft,
+            &mut self.recovery_key,
+            &mut self.invite,
+            &mut self.new_name,
+        ] {
+            edit.replace_text("");
+        }
+        self.creating = false;
+        self.inspected = None;
+        self.gifs = GifPicker::Closed;
+        self.error = None;
+        self.images.clear();
+        self.notifier = notify::Notifier::default();
+        self.popouts.drain(..).for_each(popout::Popout::close);
     }
 
     fn dispatch(&mut self, action: Action) {
@@ -191,16 +233,11 @@ impl AppState {
         if let Some(query) = parse_gif_command(&body) {
             return self.search_gifs(query);
         }
-        self.dispatch(Action::SendMessage {
-            room_id,
-            body,
-            thread_root: None,
-        });
+        self.dispatch(Action::SendMessage { room_id, body, thread_root: None });
     }
 
     fn send_thread(&mut self) {
-        let (Some(room_id), Some(root_id)) =
-            (self.snap.active_room.clone(), self.snap.active_thread.clone())
+        let (Some(room_id), Some(root_id)) = (self.snap.active_room.clone(), self.snap.active_thread.clone())
         else {
             return;
         };
@@ -209,12 +246,13 @@ impl AppState {
             return;
         }
         self.thread_draft.replace_text("");
-        self.dispatch(Action::SendMessage {
-            room_id,
-            body,
-            thread_root: Some(root_id),
-        });
+        self.dispatch(Action::SendMessage { room_id, body, thread_root: Some(root_id) });
     }
+}
+
+/// Who is signed in, if anyone.
+fn account(snap: &Snapshot) -> Option<&str> {
+    (snap.auth == AuthState::SignedIn).then_some(snap.user_id.as_str())
 }
 
 fn feature_on(f: &rixmax_sdk::Features, feature: Feature) -> bool {
@@ -299,8 +337,7 @@ fn top_bar(s: &AppState, t: Colors) -> El {
                 ("feat-debug", "Debug", Feature::DebugInspector, f.debug_inspector),
             ]
             .map(|(key, label, feature, on)| {
-                pill_btn(key, label, on, t)
-                    .on_press(move |s: &mut AppState| s.toggle(feature))
+                pill_btn(key, label, on, t).on_press(move |s: &mut AppState| s.toggle(feature))
             }),
         )
         .child(el().w(1.0).h(18.0).mx(4.0).fill(t.card_border))
@@ -313,15 +350,8 @@ fn top_bar(s: &AppState, t: Colors) -> El {
 fn space_rail(s: &AppState, t: Colors) -> El {
     let accent = t.accent;
     let all_active = s.snap.active_space.is_none();
-    let mut rail = col()
-        .key("space-rail")
-        .w(60.0)
-        .h_full()
-        .py(12.0)
-        .gap(8.0)
-        .items_center()
-        .fill(t.card)
-        .child(
+    let mut rail =
+        col().key("space-rail").w(60.0).h_full().py(12.0).gap(8.0).items_center().fill(t.card).child(
             el().key("space-all")
                 .role("button")
                 .label("All spaces")
@@ -349,7 +379,11 @@ fn space_rail(s: &AppState, t: Colors) -> El {
                 .radius(radius::MD)
                 .fill(if active { accent } else { t.control_off })
                 .on_press(move |s: &mut AppState| s.dispatch(Action::SelectSpace(Some(id.clone()))))
-                .child(text(space.badge.clone()).font(type_::TITLE).color(if active { t.on_accent } else { t.text })),
+                .child(text(space.badge.clone()).font(type_::TITLE).color(if active {
+                    t.on_accent
+                } else {
+                    t.text
+                })),
         );
     }
     rail
@@ -379,18 +413,12 @@ fn room_sidebar(s: &AppState, t: Colors) -> El {
                     .child(
                         row()
                             .gap(6.0)
-                            .child(
-                                pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t)
-                                    .on_press(move |s: &mut AppState| {
-                                        s.dispatch(Action::AcceptInvite(accept_id.clone()))
-                                    }),
-                            )
-                            .child(
-                                pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t)
-                                    .on_press(move |s: &mut AppState| {
-                                        s.dispatch(Action::DeclineInvite(decline_id.clone()))
-                                    }),
-                            ),
+                            .child(pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t).on_press(
+                                move |s: &mut AppState| s.dispatch(Action::AcceptInvite(accept_id.clone())),
+                            ))
+                            .child(pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t).on_press(
+                                move |s: &mut AppState| s.dispatch(Action::DeclineInvite(decline_id.clone())),
+                            )),
                     ),
             );
         }
@@ -474,7 +502,9 @@ fn create_form(s: &AppState, t: Colors) -> El {
                         .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
                 )
                 .child(spacer())
-                .child(pill_btn("create-space", "Space", false, t).on_press(|s: &mut AppState| s.create(true)))
+                .child(
+                    pill_btn("create-space", "Space", false, t).on_press(|s: &mut AppState| s.create(true)),
+                )
                 .child(pill_btn("create-room", "Room", true, t).on_press(|s: &mut AppState| s.create(false))),
         )
 }
@@ -491,7 +521,9 @@ fn error_bar(s: &AppState, t: Colors) -> Option<El> {
             .center_y()
             .fill(t.danger.alpha(0.14))
             .child(text(message.to_owned()).font(type_::LABEL).color(t.text).grow(1.0).shrink().wrap())
-            .child(pill_btn("dismiss-error", "Dismiss", false, t).on_press(|s: &mut AppState| s.dismiss_error())),
+            .child(
+                pill_btn("dismiss-error", "Dismiss", false, t).on_press(|s: &mut AppState| s.dismiss_error()),
+            ),
     )
 }
 
@@ -521,6 +553,7 @@ fn verify_banner(s: &AppState, t: Colors) -> Option<El> {
                 )
                 .child(
                     field(&s.recovery_key, "recovery-key-input", "Recovery key", "Recovery key".into(), t)
+                        .secure()
                         .w(180.0)
                         .on_edit(|s: &mut AppState| &mut s.recovery_key)
                         .on_submit(|s: &mut AppState, _| {
@@ -654,9 +687,10 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
                 .gap(8.0)
                 .center_y()
                 .child(text(m.sender.clone()).font(type_::LABEL).color(t.text))
-                .child(text(m.time.clone()).font(type_::LABEL).color(t.text_secondary)),
+                .child(text(media::clock(m)).font(type_::LABEL).color(t.text_secondary))
+                .children(send_status(m, t)),
         )
-        .child(message_body(m, t));
+        .child(media::body(s, m, t));
     if debug {
         let id = m.id.clone();
         card = card
@@ -668,6 +702,10 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
             });
     }
 
+    // Until the server acknowledges it, there is no event to react to or reply under.
+    if !m.acknowledged() {
+        return card;
+    }
     let mut actions = row().gap(6.0).center_y();
     for r in &m.reactions {
         let (id, key) = (m.id.clone(), r.key.clone());
@@ -716,44 +754,28 @@ fn message_row(s: &AppState, m: &Message, in_thread: bool, t: Colors) -> El {
                 .radius(radius::SM)
                 .fill(t.bg)
                 .border(1.0, t.card_border)
-                .child(text(raw).font(type_::LABEL.mono()).color(t.text).wrap().selectable(true)),
+                .child(text(raw).font(type_::LABEL.mono()).color(t.text).wrap().w_full().selectable(true)),
         );
     }
     card
 }
 
-fn message_body(m: &Message, t: Colors) -> El {
-    let MessageKind::Image { mime, width, height, .. } = &m.kind else {
-        return text(m.body.clone()).font(type_::BODY).color(t.text).wrap();
+/// "Sending…" or "Not sent" beside our own message until the server has it.
+fn send_status(m: &Message, t: Colors) -> Option<El> {
+    let (label, color) = match (&m.failed, m.pending) {
+        (Some(_), _) => ("Not sent", t.danger),
+        (None, true) => ("Sending…", t.text_secondary),
+        (None, false) => return None,
     };
-    let badge = if mime.as_deref() == Some("image/gif") { "GIF" } else { "Image" };
-    let mut r = row()
-        .gap(8.0)
-        .center_y()
-        .padding(8.0)
-        .radius(radius::SM)
-        .fill(t.control_off)
-        .w_fit()
-        .child(
-            el().px(6.0)
-                .py(2.0)
-                .radius(radius::SM)
-                .fill(t.accent)
-                .child(text(badge).font(type_::LABEL).color(t.on_accent)),
-        )
-        .child(text(m.body.clone()).font(type_::BODY).color(t.text).shrink().truncate());
-    if let (Some(w), Some(h)) = (width, height) {
-        r = r.child(text(format!("{w}×{h}")).font(type_::LABEL).color(t.text_secondary));
+    let mut status = text(label).font(type_::LABEL).color(color).key(format!("status-{}", m.id));
+    if let Some(why) = &m.failed {
+        status = status.help(why.clone());
     }
-    r
+    Some(status)
 }
 
 fn timeline_pane(s: &AppState, t: Colors) -> El {
-    let title = s
-        .snap
-        .active_room_info()
-        .map(|r| r.name.clone())
-        .unwrap_or_else(|| "No room".into());
+    let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
     let mut feed = col().w_full().gap(10.0).padding(16.0);
     for m in s.snap.timeline_messages() {
@@ -773,7 +795,12 @@ fn timeline_pane(s: &AppState, t: Colors) -> El {
                 .on_edit(|s: &mut AppState| &mut s.draft)
                 .on_submit(|s: &mut AppState, _| s.send_main()),
         )
-        .child(pill_btn("send-main", "Send", true, t).h(COMPOSER_H).px(14.0).on_press(|s: &mut AppState| s.send_main()));
+        .child(
+            pill_btn("send-main", "Send", true, t)
+                .h(COMPOSER_H)
+                .px(14.0)
+                .on_press(|s: &mut AppState| s.send_main()),
+        );
 
     let mut pane = col()
         .key("timeline-pane")
@@ -816,14 +843,23 @@ fn room_header(s: &AppState, title: String, t: Colors) -> El {
         header = header.child(text("Encrypted").font(type_::LABEL).color(t.text_secondary));
     }
     header = header.child(spacer());
-    if room.is_some() {
-        header = header.child(
-            field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t)
-                .w(200.0)
-                .h(28.0)
-                .on_edit(|s: &mut AppState| &mut s.invite)
-                .on_submit(|s: &mut AppState, _| s.invite()),
-        );
+    if let Some(room) = room {
+        let room_id = room.id.clone();
+        header = header
+            .child(
+                field(&s.invite, "invite-input", "Invite", "Invite @user:server".into(), t)
+                    .w(200.0)
+                    .h(28.0)
+                    .on_edit(|s: &mut AppState| &mut s.invite)
+                    .on_submit(|s: &mut AppState, _| s.invite()),
+            )
+            .child(
+                pill_btn("popout-room", "Pop out", false, t)
+                    .help("Open this room in its own window")
+                    .on_press(move |s: &mut AppState, tx: &mut rune::Tx| {
+                        s.pop_out(popout::Target::Room(room_id.clone()), tx)
+                    }),
+            );
     }
     header
 }
@@ -847,7 +883,21 @@ fn thread_pane(s: &AppState, t: Colors) -> El {
                 .px(14.0)
                 .center_y()
                 .justify_between()
+                .gap(6.0)
                 .child(text("Thread").font(type_::TITLE).color(t.text))
+                .child(spacer())
+                .child(
+                    pill_btn("popout-thread", "Pop out", false, t)
+                        .help("Open this thread in its own window")
+                        .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
+                            let (Some(room_id), Some(root)) =
+                                (s.snap.active_room.clone(), s.snap.active_thread.clone())
+                            else {
+                                return;
+                            };
+                            s.pop_out(popout::Target::Thread { room_id, root }, tx);
+                        }),
+                )
                 .child(
                     pill_btn("close-thread", "Close", false, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None))),
@@ -948,7 +998,8 @@ fn spec() -> AppSpec<AppState> {
                 s.dispatch(Action::SignOut);
                 s.signin.use_password = true;
                 s.signin.homeserver.replace_text("http://127.0.0.1:6167");
-                s.snap.auth = AuthState::Failed("Password sign-in failed: Invalid username or password".into());
+                s.snap.auth =
+                    AuthState::Failed("Password sign-in failed: Invalid username or password".into());
             }),
             ("signing-in", |s| {
                 s.dispatch(Action::SignOut);
@@ -958,6 +1009,7 @@ fn spec() -> AppSpec<AppState> {
             }),
         ],
         on_key: Some(on_key),
+        setup: Some(|s, waker| s.images = media::Images::new(waker)),
         ..AppSpec::new("RIXMAX", (1100.0, 720.0), AppState::default, view)
     }
 }
@@ -969,16 +1021,22 @@ fn use_fake() -> bool {
 }
 
 fn main() {
-    let app = App::new(spec());
+    let app = App::new(spec()).on_focus(|s, focused, _| s.focused = focused);
     if use_fake() {
         return app.run();
     }
     let handle = app.handle();
+    notify::on_click(handle.clone());
     app.init(move || {
         let ui = handle.clone();
-        let backend = MatrixBackend::new(move || ui.update(|s: &mut AppState, _| s.refresh()))
-            .expect("start the Matrix backend thread");
-        let state = AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) };
+        let state = match MatrixBackend::new(move || ui.update(|s: &mut AppState, _| s.refresh())) {
+            Ok(backend) => AppState { handle: Some(handle), ..AppState::new(Box::new(backend)) },
+            Err(e) => {
+                let mut state = AppState::new(Box::new(FakeBackend::new()));
+                state.snap.auth = AuthState::Failed(format!("Cannot start the Matrix backend: {e}"));
+                return state;
+            }
+        };
         match prefs::default_path() {
             Some(path) => state.with_prefs(path),
             None => state,
@@ -990,6 +1048,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rixmax_sdk::MessageKind;
     use rune::{Env, Key, Mods, Runtime};
 
     fn rt() -> Runtime<AppState> {
@@ -1091,6 +1150,13 @@ mod tests {
         let sent = rt.state.snap.messages.last().unwrap();
         assert_eq!(sent.body, "cats thumbs up");
         assert!(matches!(&sent.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/gif"));
+    }
+
+    #[test]
+    fn images_show_inline() {
+        let rt = rt();
+        assert!(rt.find("img-m5").is_some());
+        assert!(rt.state.images_decoded("mxc://fake/ship-it"));
     }
 
     #[test]
@@ -1231,5 +1297,48 @@ mod tests {
         rt.click("signin-password");
         assert_eq!(rt.state.snap.auth, AuthState::SignedIn);
         assert!(rt.state.signin.password.text.is_empty());
+    }
+
+    #[test]
+    fn sign_out_forgets_what_the_account_left_behind() {
+        let mut rt = rt();
+        rt.state.draft.replace_text("half a thought");
+        rt.state.thread_draft.replace_text("reply");
+        rt.state.recovery_key.replace_text("EsTj 3yST");
+        rt.state.invite.replace_text("@bob:x");
+        rt.state.error = Some("old failure".into());
+        rt.state.search_gifs("cats");
+        rt.click("sign-out");
+        let s = &rt.state;
+        for edit in [&s.draft, &s.thread_draft, &s.recovery_key, &s.invite] {
+            assert!(edit.text.is_empty());
+        }
+        assert!(s.error.is_none() && matches!(s.gifs, GifPicker::Closed));
+    }
+
+    #[test]
+    fn unacknowledged_messages_offer_no_thread_or_reaction() {
+        let mut state = AppState::default();
+        for (id, failed) in [("~txn1", None), ("~txn2", Some("M_FORBIDDEN".to_owned()))] {
+            state.snap.messages.push(Message {
+                id: id.into(),
+                room_id: "r-general".into(),
+                sender: state.snap.user_id.clone(),
+                body: "in flight".into(),
+                pending: true,
+                failed,
+                ..Default::default()
+            });
+        }
+        let mut rt = Runtime::new(state, view, (1100.0, 720.0), Env::new(true, 2.0));
+        rt.frame(0.0);
+        for id in ["~txn1", "~txn2"] {
+            assert!(rt.find(&format!("msg-{id}")).is_some() && rt.find(&format!("status-{id}")).is_some());
+            assert!(rt.find(&format!("open-thread-{id}")).is_none(), "no thread under a local echo");
+            assert!(rt.find(&format!("quick-react-{id}")).is_none(), "no reaction to a local echo");
+        }
+        assert!(rt.find("open-thread-m1").is_some() && rt.find("status-m1").is_none());
+        rt.state.react("~txn1".into(), QUICK_REACTION);
+        assert!(rt.state.snap.messages.iter().all(|m| m.id != "~txn1" || m.reactions.is_empty()));
     }
 }

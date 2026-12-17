@@ -1,10 +1,11 @@
-//! Live Matrix views: room list, spaces, the active room's timeline and the
-//! open thread. Each subscription runs as its own task and sends a projected,
-//! Matrix-free update back to the actor; dropping a [`Task`] ends it.
+//! Live Matrix views: room list, spaces, the active room's timeline, the
+//! open thread and pinned popouts. Each subscription runs as its own task and
+//! keeps only its newest projected, Matrix-free value in a [`Feed`]; the actor
+//! reads whatever is latest when it wakes, so a busy actor never queues stale
+//! copies. Dropping a [`Task`] ends it.
 
-use crate::{
-    Action, Feature, Invite, Message, MessageKind, Reaction, Room, Snapshot, Space,
-};
+use super::media::MediaStore;
+use crate::{Action, Feature, Invite, Message, MessageKind, Reaction, Room, Snapshot, Space};
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -35,18 +36,16 @@ use matrix_sdk::{
 use matrix_sdk_ui::{
     RoomListService, Timeline,
     eyeball_im::Vector,
-    room_list_service::filters::{
-        BoxedFilterFn, new_filter_any, new_filter_invite, new_filter_joined,
-    },
+    room_list_service::filters::{BoxedFilterFn, new_filter_any, new_filter_invite, new_filter_joined},
     spaces::SpaceService,
     timeline::{
-        AttachmentConfig, AttachmentSource, EventTimelineItem, MsgLikeKind, RoomExt,
+        AttachmentConfig, AttachmentSource, EventSendState, EventTimelineItem, MsgLikeKind, RoomExt,
         TimelineEventItemId, TimelineFocus, TimelineItem,
     },
 };
 use std::{collections::HashMap, pin::pin, sync::Arc, time::Duration};
 use tokio::{
-    sync::{broadcast::error::RecvError, mpsc, watch},
+    sync::{Notify, broadcast::error::RecvError, mpsc, watch},
     task::JoinHandle,
 };
 
@@ -54,13 +53,14 @@ const ROOM_PAGE: usize = 1000;
 const BACKFILL: u16 = 50;
 
 pub(super) enum Update {
-    Rooms { rooms: Vec<Room>, invites: Vec<Invite> },
-    Spaces { spaces: Vec<Space>, parents: HashMap<String, Vec<String>> },
-    Timeline { room_id: String, messages: Vec<Message> },
-    Thread { root: String, messages: Vec<Message> },
+    /// A feed has a newer value; read them all.
+    Changed,
     Select(String),
     Failed(String),
 }
+
+type RoomList = (Vec<Room>, Vec<Invite>);
+type SpaceGraph = (Vec<Space>, HashMap<String, Vec<String>>);
 
 /// Background work that stops when dropped.
 struct Task(Vec<JoinHandle<()>>);
@@ -71,44 +71,88 @@ impl Drop for Task {
     }
 }
 
+/// The newest value a background task produced, and the task.
+struct Feed<T> {
+    latest: watch::Receiver<T>,
+    _task: Task,
+}
+
+impl<T: Clone> Feed<T> {
+    /// The value, if it changed since the last call.
+    fn fresh(&mut self) -> Option<T> {
+        self.latest.has_changed().unwrap_or(false).then(|| self.latest.borrow_and_update().clone())
+    }
+}
+
+/// A task's end of a [`Feed`]: replaces the value and wakes the actor.
+struct Publisher<T> {
+    tx: watch::Sender<T>,
+    changed: Arc<Notify>,
+}
+
+impl<T> Publisher<T> {
+    /// False once the feed is gone, so the task can stop.
+    fn publish(&self, value: T) -> bool {
+        if self.tx.is_closed() {
+            return false;
+        }
+        self.tx.send_replace(value);
+        self.changed.notify_one();
+        true
+    }
+}
+
+/// A timeline the views keep open, and its projected messages.
 struct Live {
     room_id: String,
     root: Option<String>,
     timeline: Arc<Timeline>,
-    _task: Task,
+    messages: Feed<Vec<Message>>,
 }
 
 pub(super) struct Views {
     client: Client,
     room_list: Arc<RoomListService>,
+    /// One-off events from spawned actions; feeds go through `changed`.
     tx: mpsc::UnboundedSender<Update>,
     rx: mpsc::UnboundedReceiver<Update>,
+    changed: Arc<Notify>,
     debug: watch::Sender<bool>,
-    rooms: Option<Task>,
-    spaces: Option<Task>,
+    rooms: Option<Feed<RoomList>>,
+    spaces: Option<Feed<SpaceGraph>>,
     timeline: Option<Live>,
     thread: Option<Live>,
+    /// Rooms and threads a popout keeps open.
+    pinned: HashMap<(String, Option<String>), Live>,
+    media: Arc<MediaStore>,
     parents: HashMap<String, Vec<String>>,
-    main: Vec<Message>,
-    replies: Vec<Message>,
+    /// Failed sends already reported in `last_error`.
+    reported: std::collections::HashSet<String>,
 }
 
 impl Views {
-    pub(super) fn start(client: Client, room_list: Arc<RoomListService>, state: &Snapshot) -> Self {
+    pub(super) fn start(
+        client: Client,
+        room_list: Arc<RoomListService>,
+        media: Arc<MediaStore>,
+        state: &Snapshot,
+    ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut views = Self {
             client,
             room_list,
             tx,
             rx,
+            changed: Arc::new(Notify::new()),
             debug: watch::Sender::new(state.features.debug_inspector),
             rooms: None,
             spaces: None,
             timeline: None,
             thread: None,
+            pinned: HashMap::new(),
+            media,
             parents: HashMap::new(),
-            main: Vec::new(),
-            replies: Vec::new(),
+            reported: std::collections::HashSet::new(),
         };
         views.rooms = Some(views.rooms_task(state.features.invites));
         if state.features.spaces {
@@ -118,41 +162,38 @@ impl Views {
     }
 
     pub(super) async fn next(&mut self) -> Update {
-        // `self.tx` keeps the channel open, so this never ends.
-        self.rx.recv().await.expect("views hold their own sender")
+        // `self.tx` keeps the channel open, so `recv` never ends.
+        tokio::select! {
+            Some(update) = self.rx.recv() => update,
+            () = self.changed.notified() => Update::Changed,
+        }
+    }
+
+    fn publisher<T: Default>(&self) -> (Publisher<T>, watch::Receiver<T>) {
+        let (tx, latest) = watch::channel(T::default());
+        (Publisher { tx, changed: self.changed.clone() }, latest)
     }
 
     pub(super) async fn apply(&mut self, update: Update, state: &mut Snapshot) {
         match update {
-            Update::Rooms { rooms, invites } => {
-                state.rooms = rooms;
-                state.invites = if state.features.invites { invites } else { Vec::new() };
-                self.fill_space_ids(state);
-            }
-            Update::Spaces { spaces, parents } if state.features.spaces => {
-                state.spaces = spaces;
-                self.parents = parents;
-                if state
-                    .active_space
-                    .as_ref()
-                    .is_some_and(|id| !state.spaces.iter().any(|s| &s.id == id))
+            Update::Changed => {
+                if let Some((rooms, invites)) = self.rooms.as_mut().and_then(Feed::fresh) {
+                    state.rooms = rooms;
+                    state.invites = if state.features.invites { invites } else { Vec::new() };
+                }
+                if let Some((spaces, parents)) = self.spaces.as_mut().and_then(Feed::fresh)
+                    && state.features.spaces
                 {
-                    state.active_space = None;
+                    state.spaces = spaces;
+                    self.parents = parents;
+                    if state.active_space.as_ref().is_some_and(|id| !state.spaces.iter().any(|s| &s.id == id))
+                    {
+                        state.active_space = None;
+                    }
                 }
                 self.fill_space_ids(state);
-            }
-            Update::Spaces { .. } => (),
-            Update::Timeline { room_id, messages } => {
-                if state.active_room.as_ref() == Some(&room_id) {
-                    self.main = messages;
-                    self.merge(state);
-                }
-            }
-            Update::Thread { root, messages } => {
-                if state.active_thread.as_ref() == Some(&root) {
-                    self.replies = messages;
-                    self.merge(state);
-                }
+                self.merge(state);
+                self.report_failed_sends(state);
             }
             Update::Select(room_id) => self.select_room(room_id, state).await,
             Update::Failed(message) => state.last_error = Some(message),
@@ -168,9 +209,25 @@ impl Views {
             }
             Action::SelectRoom(room_id) => self.select_room(room_id, state).await,
             Action::OpenThread(root) => {
-                if root.is_none() || state.features.threads {
+                // A local echo's transaction ID can't root a thread until the server acknowledges it.
+                let acknowledged = root.as_deref().is_none_or(|root| EventId::parse(root).is_ok());
+                if acknowledged && (root.is_none() || state.features.threads) {
                     state.active_thread = root;
                     self.open_thread(state).await;
+                }
+            }
+            Action::Pin { room_id, thread_root, pinned } => {
+                let key = (room_id, thread_root);
+                if !pinned {
+                    self.pinned.remove(&key);
+                    self.merge(state);
+                } else if !self.pinned.contains_key(&key) {
+                    match self.live(&key.0, key.1.clone(), state.features.threads).await {
+                        Ok(live) => {
+                            self.pinned.insert(key, live);
+                        }
+                        Err(e) => state.last_error = Some(format!("Cannot open popout: {e:#}")),
+                    }
                 }
             }
             Action::AcceptInvite(room_id) => self.spawn(async move |client, tx| {
@@ -199,16 +256,7 @@ impl Views {
                     Ok(())
                 });
             }
-            Action::SendAttachment {
-                room_id,
-                filename,
-                mime,
-                bytes,
-                width,
-                height,
-                body,
-                thread_root,
-            } => {
+            Action::SendAttachment { room_id, filename, mime, bytes, width, height, body, thread_root } => {
                 if bytes.is_empty() {
                     return;
                 }
@@ -228,6 +276,7 @@ impl Views {
                 let candidates: Vec<_> = [&self.thread, &self.timeline]
                     .into_iter()
                     .flatten()
+                    .chain(self.pinned.values())
                     .filter(|live| live.room_id == room_id)
                     .map(|live| live.timeline.clone())
                     .collect();
@@ -260,9 +309,7 @@ impl Views {
                 if name.is_empty() {
                     return;
                 }
-                self.spawn(async move |client, _| {
-                    create_room(&client, name, false, true).await.map(drop)
-                });
+                self.spawn(async move |client, _| create_room(&client, name, false, true).await.map(drop));
             }
             _ => (),
         }
@@ -310,52 +357,45 @@ impl Views {
 
     async fn open_timeline(&mut self, room_id: &str, state: &mut Snapshot) {
         self.timeline = None;
-        self.main.clear();
         self.merge(state);
-        let focus = TimelineFocus::Live { hide_threaded_events: state.features.threads };
-        match self.build(room_id, focus).await {
-            Ok(timeline) => {
-                let task = self.timeline_task(timeline.clone(), room_id.to_owned(), None);
-                self.timeline = Some(Live { room_id: room_id.to_owned(), root: None, timeline, _task: task });
-            }
+        match self.live(room_id, None, state.features.threads).await {
+            Ok(live) => self.timeline = Some(live),
             Err(e) => state.last_error = Some(format!("Cannot open room: {e:#}")),
         }
     }
 
     async fn open_thread(&mut self, state: &mut Snapshot) {
         self.thread = None;
-        self.replies.clear();
         self.merge(state);
         let (Some(room_id), Some(root)) = (state.active_room.clone(), state.active_thread.clone()) else {
             return;
         };
-        let focus = match EventId::parse(&root) {
-            Ok(thread_id) => TimelineFocus::Thread { thread_id },
-            Err(_) => return,
-        };
-        match self.build(&room_id, focus).await {
-            Ok(timeline) => {
-                let task = self.timeline_task(timeline.clone(), room_id.clone(), Some(root.clone()));
-                self.thread = Some(Live { room_id, root: Some(root), timeline, _task: task });
-            }
+        match self.live(&room_id, Some(root), state.features.threads).await {
+            Ok(live) => self.thread = Some(live),
             Err(e) => state.last_error = Some(format!("Cannot open thread: {e:#}")),
         }
     }
 
-    async fn build(&self, room_id: &str, focus: TimelineFocus) -> Result<Arc<Timeline>> {
-        let room = self.client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
-        Ok(Arc::new(room.timeline_builder().with_focus(focus).build().await?))
+    /// Opens `room_id`'s main timeline, or the thread under `root`, and starts following it.
+    async fn live(&self, room_id: &str, root: Option<String>, hide_threaded_events: bool) -> Result<Live> {
+        let focus = focus(root.as_deref(), hide_threaded_events)?;
+        let timeline = build_timeline(&self.client, room_id, focus).await?;
+        let messages = self.timeline_task(timeline.clone(), room_id.to_owned(), root.clone());
+        Ok(Live { room_id: room_id.to_owned(), root, timeline, messages })
     }
 
     /// The open timeline that sends into `room_id` (and `thread_root`), or how
     /// to build one if it isn't open.
     fn timeline_for(&self, room_id: &str, thread_root: Option<&str>) -> Target {
         let open = if thread_root.is_some() { &self.thread } else { &self.timeline };
+        let key = (room_id.to_owned(), thread_root.map(str::to_owned));
+        let open = open
+            .as_ref()
+            .filter(|live| live.room_id == room_id && live.root.as_deref() == thread_root)
+            .or_else(|| self.pinned.get(&key));
         match open {
-            Some(live) if live.room_id == room_id && live.root.as_deref() == thread_root => {
-                Target::Open(live.timeline.clone())
-            }
-            _ => Target::Build(room_id.to_owned(), thread_root.map(str::to_owned)),
+            Some(live) => Target::Open(live.timeline.clone()),
+            None => Target::Build(key.0, key.1),
         }
     }
 
@@ -379,21 +419,33 @@ impl Views {
         }
     }
 
+    /// Every open timeline's latest messages, each once: the room, its thread, then popouts.
     fn merge(&self, state: &mut Snapshot) {
-        let mut messages = self.main.clone();
-        messages.extend(
-            self.replies
-                .iter()
-                .filter(|r| !self.main.iter().any(|m| m.id == r.id))
-                .cloned(),
-        );
+        let mut seen = std::collections::HashSet::new();
+        let main = self.timeline.iter().filter(|live| state.active_room.as_ref() == Some(&live.room_id));
+        let mut messages = Vec::new();
+        for live in main.chain(&self.thread).chain(self.pinned.values()) {
+            let latest = live.messages.latest.borrow();
+            messages.extend(latest.iter().filter(|m| seen.insert(m.id.clone())).cloned());
+        }
         state.messages = messages;
     }
 
-    fn rooms_task(&self, invites: bool) -> Task {
+    /// Puts each newly failed send in `last_error` once, so it isn't only a mark on the message.
+    fn report_failed_sends(&mut self, state: &mut Snapshot) {
+        for m in &state.messages {
+            if let Some(why) = &m.failed
+                && self.reported.insert(m.id.clone())
+            {
+                state.last_error = Some(format!("Message not sent: {why}"));
+            }
+        }
+    }
+
+    fn rooms_task(&self, invites: bool) -> Feed<RoomList> {
         let service = self.room_list.clone();
-        let tx = self.tx.clone();
-        Task(vec![tokio::spawn(async move {
+        let (tx, latest) = self.publisher();
+        let task = Task(vec![tokio::spawn(async move {
             let list = match service.all_rooms().await {
                 Ok(list) => list,
                 Err(e) => return tracing::warn!("Cannot list rooms: {e}"),
@@ -417,7 +469,9 @@ impl Views {
                     let name = room.cached_display_name().map_or_else(|| id.clone(), |n| n.to_string());
                     if room.state() == RoomState::Invited {
                         let inviter = match room.invite_details().await {
-                            Ok(i) => i.inviter.map_or_else(|| i.inviter_id.to_string(), |m| m.name().to_owned()),
+                            Ok(i) => {
+                                i.inviter.map_or_else(|| i.inviter_id.to_string(), |m| m.name().to_owned())
+                            }
                             Err(_) => String::new(),
                         };
                         invites.push(Invite { room_id: id, name, inviter });
@@ -429,21 +483,24 @@ impl Views {
                             unread: u32::try_from(room.num_unread_messages()).unwrap_or(u32::MAX),
                             encrypted: room.encryption_state().is_encrypted(),
                             is_dm: room.is_direct().await.unwrap_or(false),
+                            mentions: u32::try_from(room.num_unread_mentions()).unwrap_or(u32::MAX),
+                            preview: preview(room).await,
                         });
                     }
                 }
-                if tx.send(Update::Rooms { rooms, invites }).is_err() {
+                if !tx.publish((rooms, invites)) {
                     break;
                 }
             }
             drop(controller);
-        })])
+        })]);
+        Feed { latest, _task: task }
     }
 
-    fn spaces_task(&self) -> Task {
+    fn spaces_task(&self) -> Feed<SpaceGraph> {
         let client = self.client.clone();
-        let tx = self.tx.clone();
-        Task(vec![tokio::spawn(async move {
+        let (tx, latest) = self.publisher();
+        let task = Task(vec![tokio::spawn(async move {
             let service = SpaceService::new(client.clone()).await;
             let mut changes = client.subscribe_to_all_room_updates();
             loop {
@@ -474,7 +531,7 @@ impl Views {
                         parents.insert(room.room_id().to_string(), ids);
                     }
                 }
-                if tx.send(Update::Spaces { spaces, parents }).is_err() {
+                if !tx.publish((spaces, parents)) {
                     break;
                 }
                 if let Err(RecvError::Closed) = changes.recv().await {
@@ -484,13 +541,20 @@ impl Views {
                 tokio::time::sleep(Duration::from_millis(300)).await;
                 changes = changes.resubscribe();
             }
-        })])
+        })]);
+        Feed { latest, _task: task }
     }
 
-    fn timeline_task(&self, timeline: Arc<Timeline>, room_id: String, root: Option<String>) -> Task {
-        let tx = self.tx.clone();
+    fn timeline_task(
+        &self,
+        timeline: Arc<Timeline>,
+        room_id: String,
+        root: Option<String>,
+    ) -> Feed<Vec<Message>> {
+        let (tx, latest) = self.publisher();
         let mut debug = self.debug.subscribe();
         let me = self.client.user_id().map(ToOwned::to_owned);
+        let media = self.media.clone();
         let live = timeline.clone();
         let is_main = root.is_none();
         let watch = tokio::spawn(async move {
@@ -500,13 +564,11 @@ impl Views {
                 let show_json = *debug.borrow_and_update();
                 let messages = items
                     .iter()
-                    .filter_map(|item| project(item, &room_id, root.as_deref(), me.as_deref(), show_json))
+                    .filter_map(|item| {
+                        project(item, &room_id, root.as_deref(), me.as_deref(), show_json, &media)
+                    })
                     .collect();
-                let update = match &root {
-                    None => Update::Timeline { room_id: room_id.clone(), messages },
-                    Some(root) => Update::Thread { root: root.clone(), messages },
-                };
-                if tx.send(update).is_err() {
+                if !tx.publish(messages) {
                     break;
                 }
                 if is_main {
@@ -526,7 +588,7 @@ impl Views {
                 tracing::warn!("Cannot load history: {e}");
             }
         });
-        Task(vec![watch, backfill])
+        Feed { latest, _task: Task(vec![watch, backfill]) }
     }
 }
 
@@ -541,13 +603,21 @@ impl Target {
             Self::Open(timeline) => return Ok(timeline),
             Self::Build(room_id, root) => (room_id, root),
         };
-        let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
-        let focus = match root {
-            Some(root) => TimelineFocus::Thread { thread_id: EventId::parse(&root)? },
-            None => TimelineFocus::Live { hide_threaded_events: false },
-        };
-        Ok(Arc::new(room.timeline_builder().with_focus(focus).build().await?))
+        build_timeline(client, &room_id, focus(root.as_deref(), false)?).await
     }
+}
+
+/// What a timeline follows: the room's main line, or the thread under `root`.
+fn focus(root: Option<&str>, hide_threaded_events: bool) -> Result<TimelineFocus> {
+    Ok(match root {
+        Some(root) => TimelineFocus::Thread { thread_id: EventId::parse(root)? },
+        None => TimelineFocus::Live { hide_threaded_events },
+    })
+}
+
+async fn build_timeline(client: &Client, room_id: &str, focus: TimelineFocus) -> Result<Arc<Timeline>> {
+    let room = client.get_room(&RoomId::parse(room_id)?).context("Unknown room")?;
+    Ok(Arc::new(room.timeline_builder().with_focus(focus).build().await?))
 }
 
 fn project(
@@ -556,12 +626,13 @@ fn project(
     root: Option<&str>,
     me: Option<&UserId>,
     show_json: bool,
+    media: &MediaStore,
 ) -> Option<Message> {
     let event = item.as_event()?;
     let msglike = event.content().as_msglike()?;
     let id = event_id(event)?;
     let (body, kind) = match &msglike.kind {
-        MsgLikeKind::Message(m) => (m.body().to_owned(), message_kind(m.msgtype())),
+        MsgLikeKind::Message(m) => (m.body().to_owned(), message_kind(m.msgtype(), media)),
         MsgLikeKind::Sticker(s) => (s.content().body.clone(), MessageKind::Other),
         MsgLikeKind::Redacted => ("Message deleted".into(), MessageKind::Other),
         MsgLikeKind::UnableToDecrypt(_) => ("Unable to decrypt this message".into(), MessageKind::Other),
@@ -576,42 +647,45 @@ fn project(
             by_me: me.is_some_and(|me| senders.contains_key(me)),
         })
         .collect();
-    let raw_json = show_json
-        .then(|| event.original_json())
-        .flatten()
-        .map(|raw| pretty_json(raw.json().get()));
+    let raw_json =
+        show_json.then(|| event.original_json()).flatten().map(|raw| pretty_json(raw.json().get()));
     Some(Message {
         thread_root: root.filter(|root| *root != id).map(str::to_owned),
         id,
         room_id: room_id.to_owned(),
         sender: event.sender().to_string(),
         body,
-        time: clock(u64::from(event.timestamp().0)),
+        time: String::new(),
+        timestamp_ms: Some(u64::from(event.timestamp().0)),
         kind,
         reactions,
         thread_replies: msglike.thread_summary.as_ref().map_or(0, |s| s.num_replies),
         raw_json,
+        pending: event.event_id().is_none(),
+        failed: match event.send_state() {
+            Some(EventSendState::SendingFailed { error, .. }) => Some(error.to_string()),
+            _ => None,
+        },
     })
 }
 
 fn event_id(event: &EventTimelineItem) -> Option<String> {
-    event
-        .event_id()
-        .map(ToString::to_string)
-        .or_else(|| event.transaction_id().map(ToString::to_string))
+    event.event_id().map(ToString::to_string).or_else(|| event.transaction_id().map(ToString::to_string))
 }
 
-fn message_kind(msgtype: &MessageType) -> MessageKind {
+fn message_kind(msgtype: &MessageType, media: &MediaStore) -> MessageKind {
     match msgtype {
         MessageType::Text(_) | MessageType::Emote(_) => MessageKind::Text,
         MessageType::Notice(_) => MessageKind::Notice,
         MessageType::Image(image) => {
             let info = image.info.as_deref();
+            let mxc_url = match &image.source {
+                MediaSource::Plain(uri) => uri.to_string(),
+                MediaSource::Encrypted(file) => file.url.to_string(),
+            };
+            media.note(&mxc_url, &image.source);
             MessageKind::Image {
-                mxc_url: match &image.source {
-                    MediaSource::Plain(uri) => uri.to_string(),
-                    MediaSource::Encrypted(file) => file.url.to_string(),
-                },
+                mxc_url,
                 mime: info.and_then(|i| i.mimetype.clone()),
                 width: info.and_then(|i| i.width).and_then(to_u32),
                 height: info.and_then(|i| i.height).and_then(to_u32),
@@ -667,11 +741,8 @@ async fn link_to_space(client: &Client, room_id: &str, space_id: &str) -> Result
     let space = client.get_room(&space_id).context("Unknown space")?;
     let room = client.get_room(&room_id).context("Unknown room")?;
     let via: Vec<OwnedServerName> = vec![client.user_id().context("No user")?.server_name().to_owned()];
-    space
-        .send_state_event_for_key(&room_id, SpaceChildEventContent::new(via.clone()))
-        .await?;
-    room.send_state_event_for_key(&space_id, SpaceParentEventContent::new(via))
-        .await?;
+    space.send_state_event_for_key(&room_id, SpaceChildEventContent::new(via.clone())).await?;
+    room.send_state_event_for_key(&space_id, SpaceParentEventContent::new(via)).await?;
     Ok(())
 }
 
@@ -680,17 +751,7 @@ fn to_u32(n: UInt) -> Option<u32> {
 }
 
 fn badge(name: &str) -> String {
-    name.trim_start_matches(['#', '!'])
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default()
-}
-
-/// HH:MM in UTC.
-fn clock(millis: u64) -> String {
-    let minutes = millis / 60_000;
-    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+    name.trim_start_matches(['#', '!']).chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
 }
 
 fn pretty_json(json: &str) -> String {
@@ -699,14 +760,23 @@ fn pretty_json(json: &str) -> String {
         .unwrap_or_else(|_| json.to_owned())
 }
 
+/// The body of the room's latest message from someone else, for a notification.
+async fn preview(room: &matrix_sdk::Room) -> Option<String> {
+    let matrix_sdk_ui::timeline::LatestEventValue::Remote { is_own: false, content, .. } =
+        room.latest_event().await
+    else {
+        return None;
+    };
+    let body = content.as_message()?.body();
+    Some(body.chars().take(140).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn clock_and_badge() {
-        assert_eq!(clock(0), "00:00");
-        assert_eq!(clock((13 * 60 + 7) * 60_000 + 59_999), "13:07");
+    fn badges() {
         assert_eq!(badge("#arbe"), "A");
         assert_eq!(badge(""), "");
     }

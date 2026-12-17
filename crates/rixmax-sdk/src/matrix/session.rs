@@ -9,10 +9,11 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
 };
-use tempfile::NamedTempFile;
 use url::Url;
 
-// A single atomic replacement keeps the passphrase and rotated tokens together.
+use super::keyring_store::{SecretStore, Secrets};
+
+// One secret keeps the passphrase and rotated tokens together.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Session {
     pub homeserver: Url,
@@ -46,32 +47,21 @@ pub(super) fn data_dir(dir: Option<PathBuf>) -> Result<PathBuf> {
             .context("No data directory configured")?
             .join("rixmax"),
     };
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
     Ok(dir)
 }
 
 impl Session {
-    pub fn load(dir: &Path) -> Result<Option<Self>> {
-        match fs::read(dir.join("session.json")) {
-            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+    pub fn load(store: &dyn SecretStore) -> Result<Option<Self>> {
+        store.get()?.map(|json| serde_json::from_str(&json).context("Saved session is corrupt")).transpose()
     }
 
-    fn write(&self, dir: &Path) -> Result<()> {
-        let mut file = NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut file, self)?;
-        file.as_file().sync_all()?;
-        file.persist(dir.join("session.json"))?;
-        Ok(())
+    fn write(&self, store: &dyn SecretStore) -> Result<()> {
+        store.set(&serde_json::to_string(self)?)
     }
 
-    pub fn save(dir: &Path, client: &Client, passphrase: &str) -> Result<()> {
+    pub fn save(store: &dyn SecretStore, client: &Client, passphrase: &str) -> Result<()> {
         Self {
             homeserver: client.homeserver(),
             passphrase: passphrase.to_owned(),
@@ -81,48 +71,42 @@ impl Session {
                 _ => anyhow::bail!("Unsupported authentication method"),
             },
         }
-        .write(dir)
+        .write(store)
     }
 
-    pub fn callbacks(dir: &Path, client: &Client, passphrase: String) -> Result<()> {
-        let load_dir = dir.to_owned();
-        let save_dir = dir.to_owned();
+    pub fn callbacks(store: &Secrets, client: &Client, passphrase: String) -> Result<()> {
+        let load = store.clone();
+        let save = store.clone();
         client.set_session_callbacks(
             Box::new(move |_| {
-                Ok(
-                    match Self::load(&load_dir)?.context("Session missing")?.auth {
-                        Credentials::OAuth(s) => s.user.tokens,
-                        Credentials::Matrix(s) => s.tokens,
-                    },
-                )
+                Ok(match Self::load(&*load)?.context("Session missing")?.auth {
+                    Credentials::OAuth(s) => s.user.tokens,
+                    Credentials::Matrix(s) => s.tokens,
+                })
             }),
-            Box::new(move |c| Ok(Self::save(&save_dir, &c, &passphrase)?)),
+            Box::new(move |c| Ok(Self::save(&*save, &c, &passphrase)?)),
         )?;
         Ok(())
     }
 }
 
-pub(super) fn clear(dir: &Path) -> Result<()> {
-    for result in [
-        fs::remove_file(dir.join("session.json")),
-        fs::remove_dir_all(dir.join("store")),
-    ] {
-        if let Err(e) = result
-            && e.kind() != io::ErrorKind::NotFound
-        {
-            return Err(e.into());
-        }
+pub(super) fn clear(dir: &Path, store: &dyn SecretStore) -> Result<()> {
+    store.delete()?;
+    match fs::remove_dir_all(dir.join("store")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matrix::keyring_store::MemoryStore;
     #[test]
     fn private_session_roundtrip_and_rotation() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
+        let store = MemoryStore::default();
         let mut oauth: OAuthSession = serde_json::from_value(serde_json::json!({
             "client_id":"client", "user_id":"@test:matrix.org", "device_id":"ABC",
             "access_token":"first", "refresh_token":"refresh"
@@ -133,35 +117,18 @@ mod tests {
             passphrase: "pass".into(),
             auth: Credentials::OAuth(oauth.clone()),
         };
-        s.write(dir).unwrap();
+        s.write(&store).unwrap();
         oauth.user.tokens.access_token = "second".into();
         s.auth = Credentials::OAuth(oauth.clone());
-        s.write(dir).unwrap();
-        let restored = Session::load(dir).unwrap().unwrap();
-        assert_eq!(
-            serde_json::to_value(restored).unwrap(),
-            serde_json::to_value(&s).unwrap()
-        );
-        s.auth = Credentials::Matrix(MatrixSession {
-            meta: oauth.user.meta,
-            tokens: oauth.user.tokens,
-        });
-        s.write(dir).unwrap();
-        assert!(matches!(
-            Session::load(dir).unwrap().unwrap().auth,
-            Credentials::Matrix(_)
-        ));
-        assert_eq!(
-            fs::metadata(dir.join("session.json"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        s.write(&store).unwrap();
+        let restored = Session::load(&store).unwrap().unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), serde_json::to_value(&s).unwrap());
+        s.auth = Credentials::Matrix(MatrixSession { meta: oauth.user.meta, tokens: oauth.user.tokens });
+        s.write(&store).unwrap();
+        assert!(matches!(Session::load(&store).unwrap().unwrap().auth, Credentials::Matrix(_)));
         fs::create_dir(dir.join("store")).unwrap();
-        clear(dir).unwrap();
-        assert!(Session::load(dir).unwrap().is_none());
+        clear(dir, &store).unwrap();
+        assert!(Session::load(&store).unwrap().is_none());
         assert!(!dir.join("store").exists());
     }
 }

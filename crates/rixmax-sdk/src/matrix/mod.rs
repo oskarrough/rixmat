@@ -1,10 +1,13 @@
+mod keyring_store;
 mod loopback;
+mod media;
 mod session;
 mod sync_views;
 mod verify;
 
-use crate::{Action, AuthState, Backend, Snapshot};
+use crate::{Action, AuthState, Backend, Media, Snapshot};
 use anyhow::{Context, Result, ensure};
+use keyring_store::Secrets;
 use matrix_sdk::{
     Client, ThreadingSupport,
     authentication::oauth::{
@@ -33,6 +36,7 @@ use url::Url;
 pub struct MatrixBackend {
     actions: mpsc::Sender<Action>,
     snapshots: watch::Receiver<Arc<Snapshot>>,
+    media: Arc<media::MediaStore>,
 }
 
 impl MatrixBackend {
@@ -49,22 +53,19 @@ impl MatrixBackend {
     }
 
     fn spawn(dir: Option<PathBuf>, on_change: Box<dyn Fn() + Send>) -> std::io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
         let (actions, rx) = mpsc::channel(64);
-        let (tx, snapshots) = watch::channel(Arc::new(Snapshot {
-            auth: AuthState::Restoring,
-            ..Default::default()
-        }));
-        std::thread::Builder::new()
-            .name("rixmax-matrix".into())
-            .stack_size(8 * 1024 * 1024)
-            .spawn(move || {
-                let mut actor = Actor { rx, tx, on_change, dir };
+        let (tx, snapshots) =
+            watch::channel(Arc::new(Snapshot { auth: AuthState::Restoring, ..Default::default() }));
+        let (media, media_rx) = media::MediaStore::new();
+        let store = media.clone();
+        std::thread::Builder::new().name("rixmax-matrix".into()).stack_size(8 * 1024 * 1024).spawn(
+            move || {
+                let mut actor = Actor { rx, tx, on_change, dir, media: store, media_rx };
                 runtime.block_on(actor.run());
-            })?;
-        Ok(Self { actions, snapshots })
+            },
+        )?;
+        Ok(Self { actions, snapshots, media })
     }
     pub fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
         self.snapshots.clone()
@@ -80,6 +81,9 @@ impl Backend for MatrixBackend {
             tracing::warn!("Matrix action queue full or closed");
         }
     }
+    fn media(&self, mxc_url: &str) -> Media {
+        self.media.get(mxc_url)
+    }
 }
 
 struct Actor {
@@ -87,6 +91,8 @@ struct Actor {
     tx: watch::Sender<Arc<Snapshot>>,
     on_change: Box<dyn Fn() + Send>,
     dir: Option<PathBuf>,
+    media: Arc<media::MediaStore>,
+    media_rx: mpsc::UnboundedReceiver<media::Request>,
 }
 
 impl Actor {
@@ -95,19 +101,14 @@ impl Actor {
         (self.on_change)();
     }
     fn auth(&self, auth: AuthState) {
-        self.publish(Snapshot {
-            auth,
-            ..Default::default()
-        })
+        self.publish(Snapshot { auth, ..Default::default() })
     }
 
     async fn run(&mut self) {
         let dir = match session::data_dir(self.dir.take()) {
             Ok(path) => path,
             Err(_) => {
-                return self.auth(AuthState::Failed(
-                    "Cannot open private data directory".into(),
-                ));
+                return self.auth(AuthState::Failed("Cannot open private data directory".into()));
             }
         };
         let Ok(lock) = std::fs::File::open(&dir) else {
@@ -116,10 +117,14 @@ impl Actor {
         if lock.try_lock().is_err() {
             return self.auth(AuthState::Failed("Data directory already in use".into()));
         }
-        let mut next = restore(&dir).await;
+        let secrets = match keyring_store::open(&dir) {
+            Ok(secrets) => secrets,
+            Err(e) => return self.auth(AuthState::Failed(format!("{e:#}"))),
+        };
+        let mut next = restore(&dir, &secrets).await;
         loop {
             let result = match next {
-                Ok(Some(client)) => self.signed_in(&dir, client).await,
+                Ok(Some(client)) => self.signed_in(&dir, &secrets, client).await,
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
             };
@@ -131,18 +136,12 @@ impl Actor {
                 match self.rx.recv().await {
                     None => return,
                     Some(Action::SignIn { homeserver }) => {
-                        break self.login(&dir, &homeserver, None).await;
+                        break self.login(&dir, &secrets, &homeserver, None).await;
                     }
-                    Some(Action::SignInPassword {
-                        homeserver,
-                        username,
-                        password,
-                    }) => {
-                        break self
-                            .login(&dir, &homeserver, Some((username, password)))
-                            .await;
+                    Some(Action::SignInPassword { homeserver, username, password }) => {
+                        break self.login(&dir, &secrets, &homeserver, Some((username, password))).await;
                     }
-                    Some(Action::SignOut) => break session::clear(&dir).map(|_| None),
+                    Some(Action::SignOut) => break session::clear(&dir, &*secrets).map(|_| None),
                     _ => (),
                 }
             };
@@ -152,24 +151,18 @@ impl Actor {
     async fn login(
         &mut self,
         dir: &Path,
+        secrets: &Secrets,
         homeserver: &str,
         password: Option<(String, String)>,
     ) -> Result<Option<Client>> {
         // Only reachable while signed out, so any saved session failed to restore:
         // replace it rather than leave the user unable to sign in again.
-        session::clear(dir)?;
-        let passphrase = format!(
-            "{:032x}{:032x}",
-            rand::random::<u128>(),
-            rand::random::<u128>()
-        );
+        session::clear(dir, &**secrets)?;
+        let passphrase = format!("{:032x}{:032x}", rand::random::<u128>(), rand::random::<u128>());
         let builder = configure_server(builder(dir, &passphrase), homeserver.trim())?;
         let mut pending = None;
         let login = async {
-            let client = builder
-                .build()
-                .await
-                .context("Cannot connect to homeserver")?;
+            let client = builder.build().await.context("Cannot connect to homeserver")?;
             if let Some((username, password)) = password {
                 client
                     .matrix_auth()
@@ -184,9 +177,7 @@ impl Actor {
                 let uri: Url = format!("http://{}/callback", listener.local_addr()?).parse()?;
                 let mut metadata = ClientMetadata::new(
                     ApplicationType::Native,
-                    vec![OAuthGrantType::AuthorizationCode {
-                        redirect_uris: vec![uri.clone()],
-                    }],
+                    vec![OAuthGrantType::AuthorizationCode { redirect_uris: vec![uri.clone()] }],
                     Localized::new("https://github.com/oskarrough/rixmax".parse()?, []),
                 );
                 metadata.client_name = Some(Localized::new("Rixmax".to_owned(), []));
@@ -199,35 +190,22 @@ impl Actor {
                     .context("Cannot start browser sign-in")?;
                 pending = Some((oauth.clone(), data.state.clone()));
                 self.tx.send_replace(Arc::new(Snapshot {
-                    auth: AuthState::SigningIn {
-                        auth_url: data.url.to_string(),
-                    },
+                    auth: AuthState::SigningIn { auth_url: data.url.to_string() },
                     ..Default::default()
                 }));
                 (self.on_change)();
                 tokio::spawn(async move {
-                    let opener = if cfg!(target_os = "macos") {
-                        "open"
-                    } else {
-                        "xdg-open"
-                    };
-                    if !Command::new(opener)
-                        .arg(data.url.as_str())
-                        .status()
-                        .await
-                        .is_ok_and(|s| s.success())
+                    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+                    if !Command::new(opener).arg(data.url.as_str()).status().await.is_ok_and(|s| s.success())
                     {
                         tracing::warn!("Open the sign-in link manually");
                     }
                 });
                 let query = loopback::receive(listener, data.state.secret()).await?;
-                oauth
-                    .finish_login(UrlOrQuery::Query(query))
-                    .await
-                    .context("Browser sign-in failed")?;
+                oauth.finish_login(UrlOrQuery::Query(query)).await.context("Browser sign-in failed")?;
             }
-            Session::save(dir, &client, &passphrase).context("Cannot save session")?;
-            Session::callbacks(dir, &client, passphrase)?;
+            Session::save(&**secrets, &client, &passphrase).context("Cannot save session")?;
+            Session::callbacks(secrets, &client, passphrase)?;
             Ok(client)
         };
         let result = interruptible(&mut self.rx, login).await;
@@ -239,11 +217,8 @@ impl Actor {
         result
     }
 
-    async fn signed_in(&mut self, dir: &Path, client: Client) -> Result<()> {
-        let sync = SyncService::builder(client.clone())
-            .build()
-            .await
-            .context("Cannot start sync")?;
+    async fn signed_in(&mut self, dir: &Path, secrets: &Secrets, client: Client) -> Result<()> {
+        let sync = SyncService::builder(client.clone()).build().await.context("Cannot start sync")?;
         sync.start().await;
         let mut verifier = verify::Verifier::new(&client);
         let mut state = Snapshot {
@@ -251,13 +226,18 @@ impl Actor {
             user_id: client.user_id().context("Session has no user")?.to_string(),
             ..Default::default()
         };
-        let mut views = sync_views::Views::start(client.clone(), sync.room_list_service(), &state);
+        let mut views =
+            sync_views::Views::start(client.clone(), sync.room_list_service(), self.media.clone(), &state);
         let signed_out = loop {
             state.verify = verifier.state();
             self.publish(state.clone());
             tokio::select! {
                 wake = verifier.wake() => verifier.apply(wake).await,
                 update = views.next() => views.apply(update, &mut state).await,
+                Some(request) = self.media_rx.recv() => match request {
+                    media::Request::Fetch(mxc_url) => self.media.fetch(&client, mxc_url),
+                    media::Request::Landed => (),
+                },
                 action = self.rx.recv() => match action {
                     Some(Action::SignOut) => break true,
                     None => break false,
@@ -273,6 +253,7 @@ impl Actor {
         };
         drop(views);
         drop(verifier);
+        self.media.clear();
         // An idle sync can sit in a 30 s long-poll; dropping the service ends it anyway.
         let _ = timeout(Duration::from_secs(3), sync.stop()).await;
         drop(sync);
@@ -281,7 +262,7 @@ impl Actor {
         }
         let _ = timeout(Duration::from_secs(5), client.logout()).await;
         drop(client);
-        session::clear(dir)
+        session::clear(dir, &**secrets)
     }
 }
 
@@ -300,10 +281,7 @@ async fn interruptible<T>(
     }
 }
 
-fn configure_server(
-    builder: matrix_sdk::ClientBuilder,
-    server: &str,
-) -> Result<matrix_sdk::ClientBuilder> {
+fn configure_server(builder: matrix_sdk::ClientBuilder, server: &str) -> Result<matrix_sdk::ClientBuilder> {
     if server.contains("://") {
         let url = Url::parse(server).context("Invalid homeserver URL")?;
         let local = match url.host() {
@@ -312,18 +290,11 @@ fn configure_server(
             Some(url::Host::Domain("localhost")) => true,
             _ => false,
         };
-        ensure!(
-            url.scheme() == "https" || (url.scheme() == "http" && local),
-            "Use HTTPS outside localhost"
-        );
+        ensure!(url.scheme() == "https" || (url.scheme() == "http" && local), "Use HTTPS outside localhost");
         Ok(builder.homeserver_url(url))
     } else {
-        let name = ServerName::parse(if server.is_empty() {
-            "matrix.org"
-        } else {
-            server
-        })
-        .context("Enter a Matrix server name")?;
+        let name = ServerName::parse(if server.is_empty() { "matrix.org" } else { server })
+            .context("Enter a Matrix server name")?;
         Ok(builder.server_name(&name))
     }
 }
@@ -336,13 +307,11 @@ fn builder(dir: &Path, key: &str) -> matrix_sdk::ClientBuilder {
             backup_download_strategy: BackupDownloadStrategy::OneShot,
             ..Default::default()
         })
-        .with_threading_support(ThreadingSupport::Enabled {
-            with_subscriptions: false,
-        })
+        .with_threading_support(ThreadingSupport::Enabled { with_subscriptions: false })
 }
 
-async fn restore(dir: &Path) -> Result<Option<Client>> {
-    let Some(saved) = Session::load(dir).context("Cannot read saved session")? else {
+async fn restore(dir: &Path, secrets: &Secrets) -> Result<Option<Client>> {
+    let Some(saved) = Session::load(&**secrets).context("Cannot read saved session")? else {
         return Ok(None);
     };
     let client = builder(dir, &saved.passphrase)
@@ -350,11 +319,8 @@ async fn restore(dir: &Path) -> Result<Option<Client>> {
         .build()
         .await
         .context("Cannot open saved store")?;
-    Session::callbacks(dir, &client, saved.passphrase)?;
-    client
-        .restore_session(saved.auth)
-        .await
-        .context("Cannot restore session")?;
+    Session::callbacks(secrets, &client, saved.passphrase)?;
+    client.restore_session(saved.auth).await.context("Cannot restore session")?;
     Ok(Some(client))
 }
 
@@ -363,12 +329,7 @@ mod tests {
     use super::*;
     #[test]
     fn only_local_servers_can_use_http() {
-        for server in [
-            "",
-            "matrix.org",
-            "http://127.0.0.1:8008",
-            "https://example.org",
-        ] {
+        for server in ["", "matrix.org", "http://127.0.0.1:8008", "https://example.org"] {
             assert!(configure_server(Client::builder(), server).is_ok());
         }
         assert!(configure_server(Client::builder(), "http://example.org").is_err());
@@ -382,10 +343,7 @@ mod tests {
             tokio::task::yield_now().await;
             tx.send(Action::CancelSignIn).await.unwrap()
         };
-        let (result, ()) = tokio::join!(
-            interruptible(&mut rx, loopback::receive(listener, "state")),
-            cancel
-        );
+        let (result, ()) = tokio::join!(interruptible(&mut rx, loopback::receive(listener, "state")), cancel);
         assert!(result.unwrap().is_none());
         assert!(TcpListener::bind(addr).await.is_ok());
     }

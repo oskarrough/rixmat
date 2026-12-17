@@ -1,0 +1,220 @@
+//! Where the saved session lives: the store passphrase and the OAuth or Matrix
+//! tokens, as one JSON secret. The OS keyring by default (Secret Service on
+//! Linux, Keychain on macOS); a private file only when the user opts in with
+//! `RIXMAX_INSECURE_SESSION_FILE=1`, and never as a silent fallback.
+
+use anyhow::{Context, Result};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tempfile::NamedTempFile;
+
+/// Opts into keeping secrets in a plain file, e.g. on a machine without a
+/// keyring daemon. Off unless set to `1`.
+pub(super) const INSECURE_FILE_ENV: &str = "RIXMAX_INSECURE_SESSION_FILE";
+const SERVICE: &str = "rixmax";
+const FILE: &str = "session.json";
+
+/// One secret slot, for one data directory.
+pub(super) trait SecretStore: Send + Sync {
+    fn get(&self) -> Result<Option<String>>;
+    fn set(&self, secret: &str) -> Result<()>;
+    fn delete(&self) -> Result<()>;
+}
+
+pub(super) type Secrets = Arc<dyn SecretStore>;
+
+/// The store for `dir`: the keyring, or the file if the user opted in.
+pub(super) fn open(dir: &Path) -> Result<Secrets> {
+    if std::env::var_os(INSECURE_FILE_ENV).is_some_and(|v| v == "1") {
+        tracing::warn!("{INSECURE_FILE_ENV}=1: keeping the session in a plain file");
+        return Ok(Arc::new(FileStore::new(dir)));
+    }
+    keyring(dir)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn keyring(dir: &Path) -> Result<Secrets> {
+    Ok(Arc::new(KeyringStore::new(dir)?))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn keyring(_dir: &Path) -> Result<Secrets> {
+    anyhow::bail!(
+        "No system keyring on this platform; set {INSECURE_FILE_ENV}=1 to keep the session in a plain file"
+    )
+}
+
+/// The OS keyring, one entry per data directory so two accounts can run at
+/// once. A `session.json` left by an older build moves into it on first read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(super) struct KeyringStore {
+    entry: keyring::Entry,
+    legacy: FileStore,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl KeyringStore {
+    pub fn new(dir: &Path) -> Result<Self> {
+        let account = dir.to_string_lossy();
+        Ok(Self {
+            entry: keyring::Entry::new(SERVICE, &account).map_err(unavailable)?,
+            legacy: FileStore::new(dir),
+        })
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl SecretStore for KeyringStore {
+    fn get(&self) -> Result<Option<String>> {
+        match self.entry.get_password() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring::Error::NoEntry) => {
+                let Some(secret) = self.legacy.get()? else {
+                    return Ok(None);
+                };
+                self.set(&secret)?;
+                self.legacy.delete()?;
+                Ok(Some(secret))
+            }
+            Err(e) => Err(unavailable(e)),
+        }
+    }
+    fn set(&self, secret: &str) -> Result<()> {
+        self.entry.set_password(secret).map_err(unavailable)
+    }
+    fn delete(&self) -> Result<()> {
+        match self.entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => (),
+            Err(e) => return Err(unavailable(e)),
+        }
+        self.legacy.delete()
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unavailable(e: keyring::Error) -> anyhow::Error {
+    let hint = match e {
+        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_) => format!(
+            ": start or unlock a keyring (GNOME Keyring, KWallet, Keychain), \
+             or set {INSECURE_FILE_ENV}=1 to keep the session in a plain file"
+        ),
+        _ => String::new(),
+    };
+    anyhow::Error::new(e).context(format!("System keyring unavailable{hint}"))
+}
+
+/// A private file in the data directory, replaced atomically.
+pub(super) struct FileStore {
+    path: PathBuf,
+}
+
+impl FileStore {
+    pub fn new(dir: &Path) -> Self {
+        Self { path: dir.join(FILE) }
+    }
+}
+
+impl SecretStore for FileStore {
+    fn get(&self) -> Result<Option<String>> {
+        match fs::read_to_string(&self.path) {
+            Ok(s) => Ok(Some(s)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e).context("Cannot read session file"),
+        }
+    }
+    fn set(&self, secret: &str) -> Result<()> {
+        let dir = self.path.parent().context("Session file has no directory")?;
+        let mut file = NamedTempFile::new_in(dir)?;
+        io::Write::write_all(&mut file, secret.as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(&self.path)?;
+        Ok(())
+    }
+    fn delete(&self) -> Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Holds the secret in memory, for tests and headless runs.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct MemoryStore(std::sync::Mutex<Option<String>>);
+
+#[cfg(test)]
+impl SecretStore for MemoryStore {
+    fn get(&self) -> Result<Option<String>> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn set(&self, secret: &str) -> Result<()> {
+        *self.0.lock().unwrap() = Some(secret.to_owned());
+        Ok(())
+    }
+    fn delete(&self) -> Result<()> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn file_store_is_private_and_atomic() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = FileStore::new(temp.path());
+        assert!(store.get().unwrap().is_none());
+        store.set("one").unwrap();
+        store.set("two").unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("two"));
+        let mode = fs::metadata(temp.path().join(FILE)).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        store.delete().unwrap();
+        store.delete().unwrap();
+        assert!(store.get().unwrap().is_none());
+    }
+
+    #[test]
+    fn memory_store_roundtrip() {
+        let store = MemoryStore::default();
+        store.set("secret").unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("secret"));
+        store.delete().unwrap();
+        assert!(store.get().unwrap().is_none());
+    }
+
+    /// Talks to the real keyring; run with `--ignored` on a desktop session.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[ignore = "needs a running keyring daemon"]
+    fn keyring_roundtrip_and_migration() {
+        let temp = tempfile::tempdir().unwrap();
+        FileStore::new(temp.path()).set("legacy").unwrap();
+        let store = KeyringStore::new(temp.path()).unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("legacy"));
+        assert!(!temp.path().join(FILE).exists());
+        store.set("fresh").unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("fresh"));
+        store.delete().unwrap();
+        assert!(store.get().unwrap().is_none());
+    }
+
+    /// The backend calls the keyring from its single-threaded runtime.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    #[ignore = "needs a running keyring daemon"]
+    async fn keyring_works_inside_the_backend_runtime() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = KeyringStore::new(temp.path()).unwrap();
+        store.set("inside").unwrap();
+        assert_eq!(store.get().unwrap().as_deref(), Some("inside"));
+        store.delete().unwrap();
+    }
+}
