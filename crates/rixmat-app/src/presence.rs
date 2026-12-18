@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn typing_switch_off_sends_nothing() {
         let (mut rt, actions) = recording_rt();
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-account");
         rt.click("typing-notices");
         rt.click("settings-close");
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(rt.state.snap.rooms.iter().find(|r| r.id == "r-maya").unwrap().unread, 0);
 
         let (mut rt, actions) = recording_rt();
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-account");
         rt.click("read-receipts");
         rt.click("settings-close");

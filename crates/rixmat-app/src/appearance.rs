@@ -354,7 +354,7 @@ mod tests {
 
     fn appearance_rt() -> Runtime<AppState> {
         let mut rt = app_rt();
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-appearance");
         rt.frame(1.0 / 60.0);
         rt
@@ -489,7 +489,7 @@ mod tests {
         let title_size = |rt: &Runtime<AppState>| {
             rt.elements()
                 .into_iter()
-                .find(|e| e.text.as_deref() == Some("RIXMAT"))
+                .find(|e| e.text.as_deref() == Some("All rooms"))
                 .and_then(|e| e.text_style)
                 .map(|s| s.size)
         };
@@ -513,7 +513,7 @@ mod tests {
         let mut rt = app_rt();
         let message = rect(&rt, "msg-m1").unwrap()[3];
         let room = rect(&rt, "room-r-general").unwrap()[3];
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-appearance");
         rt.click("density-compact");
         rt.click("settings-close");
@@ -529,7 +529,7 @@ mod tests {
         let live = AppState::default().with_prefs(path.clone());
         let mut rt = Runtime::new(live, view, (1100.0, 720.0), Env::new(true, 2.0));
         rt.frame(0.0);
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-appearance");
         rt.click("theme-import");
         rt.paste("background = '#101418'\nforeground = '#e0e6f0'\naccent = '#ff9e64'");

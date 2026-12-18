@@ -27,6 +27,8 @@ pub(crate) struct AppState {
     pub(crate) inviting: bool,
     /// In a narrow window, the room list shows in place of the room.
     pub(crate) nav_open: bool,
+    /// The space switcher's menu is open.
+    pub(crate) switcher_open: bool,
     pub(crate) members: Panel,
     pub(crate) pins_open: bool,
     pub(crate) join: crate::join::Join,
@@ -90,6 +92,15 @@ impl Default for AppState {
 }
 
 impl AppState {
+    /// Your display name, or your Matrix ID's local part when there is none.
+    pub(crate) fn my_name(&self) -> &str {
+        if self.snap.user_name.trim().is_empty() {
+            crate::avatar::localpart(&self.snap.user_id)
+        } else {
+            &self.snap.user_name
+        }
+    }
+
     pub(crate) fn new(backend: Box<dyn Backend>) -> Self {
         Self {
             snap: backend.snapshot(),
@@ -103,6 +114,7 @@ impl AppState {
             invite: TextEdit::default(),
             inviting: false,
             nav_open: false,
+            switcher_open: false,
             members: Panel::default(),
             pins_open: false,
             join: crate::join::Join::default(),
@@ -355,6 +367,7 @@ impl AppState {
     /// so none of it shows to the next one.
     fn forget_account(&mut self) {
         self.settings = None;
+        self.switcher_open = false;
         self.close_palette();
         for edit in [
             &mut self.draft,
@@ -493,7 +506,7 @@ mod tests {
         assert!(!path.exists());
         let mut rt = Runtime::new(live, view, (1100.0, 720.0), Env::new(true, 2.0));
         rt.frame(0.0);
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-advanced");
         rt.click("debug-inspector");
         rt.click("settings-appearance");
@@ -519,7 +532,7 @@ mod tests {
         assert!(live.send_typing && live.send_read_receipts);
         let mut rt = Runtime::new(live, view, (1100.0, 720.0), Env::new(true, 2.0));
         rt.frame(0.0);
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-account");
         rt.click("typing-notices");
         rt.click("read-receipts");

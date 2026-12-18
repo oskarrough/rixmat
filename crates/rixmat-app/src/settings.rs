@@ -295,7 +295,7 @@ pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
         .role("dialog")
         .label("Settings")
         .modal(true, AppState::close_settings)
-        .focus_return("settings-open")
+        .focus_return("space-switcher")
         .w_frac(0.9)
         .max_w(1000.0)
         .h_frac(0.9)

@@ -26,11 +26,6 @@ impl Card {
         }
     }
 
-    /// Your own card, from your name in the top bar.
-    pub(crate) fn me(user: &str) -> Self {
-        Self { room: String::new(), user: user.into(), anchor: "me".into(), window: None }
-    }
-
     pub(crate) fn member(room: &str, user: &str) -> Self {
         Self { room: room.into(), user: user.into(), anchor: format!("member-{user}"), window: None }
     }
@@ -198,19 +193,5 @@ mod tests {
         rt.click("sender-thread-m3");
         rt.click("member-remove");
         assert!(!rt.state.snap.details.members.iter().any(|m| m.user_id == "@kumbel:matrix.org"));
-    }
-
-    #[test]
-    fn your_name_in_the_top_bar_opens_your_card_with_settings() {
-        let mut rt = app_rt();
-        rt.click("me");
-        assert!(rt.find("profile-card").is_some());
-        assert!(rt.find("member-message").is_none() && rt.find("member-remove").is_none());
-        let [x, _, width, _] = rect(&rt, "profile-card").unwrap();
-        let [anchor, _, _, _] = rect(&rt, "me").unwrap();
-        assert!((x..=x + width).contains(&anchor), "card at {x} should reach {anchor}");
-        rt.click("profile-settings");
-        assert!(rt.find("profile-card").is_none());
-        assert!(rt.find("settings").is_some());
     }
 }

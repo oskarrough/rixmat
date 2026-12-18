@@ -253,7 +253,9 @@ mod tests {
 
     #[test]
     fn right_click_on_text_keeps_copy_and_on_a_link_only_the_link_menu() {
-        let mut rt = app_rt();
+        // Narrow enough that the link wraps out from under the hover toolbar.
+        let mut rt = crate::app().headless_runtime((1040.0, 720.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
         let [x, y, ..] = text_at(&rt, "Sliding Sync");
         right_click(&mut rt, (x + 20.0, y + 6.0));
         let ids = menu_ids(&rt);

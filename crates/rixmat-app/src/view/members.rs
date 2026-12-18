@@ -343,7 +343,7 @@ mod tests {
 
         rt.click("invite-open");
         rt.state.open_room("r-design".into());
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-close");
         assert!(!rt.state.inviting && rt.find("invite-input").is_none());
     }

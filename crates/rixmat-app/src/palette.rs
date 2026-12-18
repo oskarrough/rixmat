@@ -585,7 +585,7 @@ mod tests {
     #[test]
     fn palette_arrows_actions_and_clicks() {
         let mut rt = app_rt();
-        rt.click("space-s-arbe");
+        pick_space(&mut rt, Some("s-arbe"));
         rt.click("palette-open");
         rt.frame(1.0 / 60.0);
         type_text(&mut rt, "@");

@@ -180,7 +180,7 @@ fn send_status(m: &Message, t: Colors) -> Option<El> {
     Some(status)
 }
 
-pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
+pub(super) fn timeline_pane(s: &AppState, compact: bool, lines: usize, t: Colors) -> El {
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
     let new_line = s.snap.first_unread.as_deref().filter(|id| s.new_line_seen.as_deref() != Some(id));
@@ -217,7 +217,7 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
         .shrink()
         .h_full()
         .min_h(0.0)
-        .child(room_header(s, title, t))
+        .child(room_header(s, title, compact, t))
         .child(hairline(t.card_border));
 
     if s.debug_inspector
@@ -288,7 +288,7 @@ mod tests {
         rt.click("react-m1-👍");
         assert!(rt.state.snap.messages[0].reactions.is_empty());
 
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-advanced");
         rt.click("debug-inspector");
         rt.click("settings-close");

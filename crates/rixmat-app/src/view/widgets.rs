@@ -59,7 +59,7 @@ mod tests {
         let mut rt = rt();
         rt.state.error = Some("GIF search failed".into());
         // Direct state edits don't rerun the view; any click does.
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-close");
         rt.frame(1.0 / 60.0);
         assert!(rt.find("error-bar").is_some());

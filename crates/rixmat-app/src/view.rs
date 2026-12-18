@@ -6,25 +6,23 @@ pub(crate) mod pins;
 pub(crate) mod presence;
 pub(crate) mod room_header;
 pub(crate) mod sidebar;
+pub(crate) mod switcher;
 pub(crate) mod thread;
 pub(crate) mod timeline;
-pub(crate) mod top_bar;
 pub(crate) mod widgets;
 
 use crate::attachments::Draft;
 use crate::state::AppState;
+use crate::theme::Colors;
 use crate::{gif_picker, keys::on_key, mentions, menus, palette, reactions, settings, signin};
 use composer::composer_lines;
 use rixmat_sdk::AuthState;
-use rune::{Cx, El, Spring, col, hairline, row};
-use sidebar::{room_sidebar, space_rail};
+use rune::{Cx, El, Spring, col, el, row};
+use sidebar::room_sidebar;
 use thread::thread_pane;
 use timeline::timeline_pane;
-use top_bar::top_bar;
 
-const RAIL_W: f32 = 60.0;
-
-const SIDEBAR_W: f32 = 240.0;
+const SIDEBAR_W: f32 = 260.0;
 
 const THREAD_W: f32 = 300.0;
 
@@ -33,7 +31,7 @@ const ROOM_MIN_W: f32 = 360.0;
 
 /// Which columns of the main row fit the window. Wide: rail, room list, room and thread side
 /// by side. Narrower, an open thread takes the room's place; narrower still, the rail and room
-/// list hide behind the top bar's Rooms toggle and show in the room's place when it's on.
+/// list hide behind the room header's Rooms toggle and show in the room's place when it's on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Columns {
     /// The room list lives behind the Rooms toggle.
@@ -47,7 +45,7 @@ struct Columns {
 
 impl Columns {
     fn fit(s: &AppState, width: f32) -> Self {
-        let nav_w = RAIL_W + SIDEBAR_W;
+        let nav_w = SIDEBAR_W;
         let thread_open = s.pins_open || s.members.open || s.snap.active_thread.is_some();
         let compact = width < nav_w + ROOM_MIN_W;
         let nav = !compact || s.nav_open;
@@ -63,6 +61,18 @@ impl Columns {
 /// root), as Zed's do; hover keeps Rune's instant-on, 0.1 s-off fade.
 const UI_MOTION: Spring = Spring::new(0.12, 0.0);
 
+/// Shows or hides the spaces and rooms when they don't fit beside the room.
+fn nav_toggle(s: &AppState, t: Colors) -> El {
+    let unread = !s.nav_open && s.snap.rooms.iter().any(crate::room_prefs::has_alert);
+    let mut rooms = controls::toggle("nav-toggle", "Rooms", s.nav_open, t)
+        .help(if s.nav_open { "Back to the room" } else { "Show spaces and rooms" })
+        .on_press(|s: &mut AppState| s.nav_open = !s.nav_open);
+    if unread {
+        rooms = rooms.child(el().key("nav-unread").size(6.0, 6.0).radius(3.0).fill(t.accent));
+    }
+    rooms
+}
+
 pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.colors(cx.system_dark());
     if s.controls_sheet {
@@ -77,12 +87,11 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let lines = composer_lines(height, t);
     let mut main = row().w_full().grow(1.0).min_h(0.0);
     if cols.nav {
-        main = main.child(space_rail(s, t));
-        let sidebar = room_sidebar(s, t);
+        let sidebar = room_sidebar(s, cols.compact, t);
         main = main.child(if cols.room || cols.thread { sidebar } else { sidebar.grow(1.0) });
     }
     if cols.room {
-        main = main.child(timeline_pane(s, lines, t));
+        main = main.child(timeline_pane(s, cols.compact, lines, t));
     }
     if cols.thread {
         main = main.child(if s.pins_open {
@@ -102,13 +111,12 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .instant_changes()
         // Global shortcuts from inside a field or any focused control; `AppSpec::on_key` covers no focus.
         .on_key_preview(on_key)
-        .child(top_bar(s, cols, t))
-        .child(hairline(t.card_border))
         .child(main)
         .children(gif_picker::popover(s, t))
         .children(mentions::popover(s, None, t))
         .children(crate::profile::popover(s, None, t))
         .children(reactions::popover(s, None, t))
+        .children(switcher::popover(s, t))
         .children(menus::overlay(s, cx.window_key(), t))
         .children(palette::overlay(s, t))
         .children(settings::overlay(s, t));
@@ -150,19 +158,19 @@ mod tests {
     #[test]
     fn a_narrow_window_keeps_the_room_and_hides_the_room_list_behind_a_toggle() {
         let mut rt = sized_rt(480.0, 400.0);
-        assert!(rect(&rt, "room-sidebar").is_none() && rect(&rt, "space-rail").is_none());
+        assert!(rect(&rt, "room-sidebar").is_none());
         let composer = rect(&rt, "draft-input").unwrap();
         assert!(composer[2] >= 300.0, "composer is {} wide", composer[2]);
         let feed = rect(&rt, "feed-scroll").unwrap();
         assert!(feed[2] >= 470.0, "timeline is {} wide", feed[2]);
-        for key in ["send-main", "pins-open", "members-open", "popout-room", "settings-open", "nav-toggle"] {
+        for key in ["send-main", "pins-open", "members-open", "popout-room", "nav-toggle"] {
             let r = rect(&rt, key).unwrap();
             assert!(r[0] >= 0.0 && r[0] + r[2] <= 480.0, "{key} at {r:?} is clipped");
         }
 
         rt.click("nav-toggle");
         assert!(rect(&rt, "timeline-pane").is_none());
-        assert!(rect(&rt, "space-rail").is_some());
+        assert!(rect(&rt, "space-switcher").is_some());
         rt.click("room-r-design");
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-design"));
         assert!(rect(&rt, "room-sidebar").is_none() && rect(&rt, "timeline-pane").is_some());

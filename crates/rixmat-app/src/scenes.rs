@@ -51,6 +51,15 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("room", |s| s.dispatch(Action::OpenThread(None))),
     ("rooms", |s| s.nav_open = true),
+    ("switcher", |s| {
+        s.dispatch(Action::OpenThread(None));
+        s.switcher_open = true;
+    }),
+    ("switcher-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.dispatch(Action::OpenThread(None));
+        s.switcher_open = true;
+    }),
     ("pins", AppState::toggle_pins),
     ("pins-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();

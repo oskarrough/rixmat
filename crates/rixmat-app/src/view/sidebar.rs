@@ -1,5 +1,7 @@
-use super::controls::{GAP, Look, button, field, icon_btn, labelled_switch, primary_row, segment, segmented};
-use super::{RAIL_W, SIDEBAR_W, members};
+use super::controls::{
+    GAP, Look, button, field, icon_btn, labelled_switch, primary_row, search_button, segment, segmented,
+};
+use super::{SIDEBAR_W, members, switcher};
 use crate::avatar::{self, Shape};
 use crate::room_prefs;
 use crate::state::AppState;
@@ -11,48 +13,6 @@ use rune_kit::glyphs;
 use std::rc::Rc;
 
 const INSTANT_GROWTH: GrowthSpec = GrowthSpec { spring: rune::GROWTH, edge: edge::NO_MASK };
-
-pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
-    let accent = t.accent;
-    let all_active = s.snap.active_space.is_none();
-    let mut rail =
-        col().key("space-rail").w(RAIL_W).h_full().py(12.0).gap(8.0).items_center().fill(t.card).child(
-            el().key("space-all")
-                .role("button")
-                .label("All spaces")
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .size(38.0, 38.0)
-                .center()
-                .radius(radius::MD)
-                .fill(if all_active { accent } else { t.control_off })
-                .on_press(|s: &mut AppState| s.dispatch(Action::SelectSpace(None)))
-                .child(text("All").font(t.label()).color(if all_active { t.on_accent } else { t.text })),
-        );
-    for space in &s.snap.spaces {
-        let id = space.id.clone();
-        let active = s.snap.active_space.as_deref() == Some(space.id.as_str());
-        rail = rail.child(
-            el().key(format!("space-{}", space.id))
-                .role("button")
-                .label(space.name.clone())
-                .help(space.name.clone())
-                .focusable(true)
-                .cursor(Cursor::Pointer)
-                .size(38.0, 38.0)
-                .center()
-                .radius(radius::MD)
-                .fill(if active { accent } else { t.control_off })
-                .on_press(move |s: &mut AppState| s.dispatch(Action::SelectSpace(Some(id.clone()))))
-                .child(text(space.badge.clone()).font(t.title()).color(if active {
-                    t.on_accent
-                } else {
-                    t.text
-                })),
-        );
-    }
-    rail
-}
 
 enum SidebarRow {
     InvitesHeading,
@@ -78,7 +38,7 @@ impl SidebarRow {
     }
 }
 
-pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
+pub(super) fn room_sidebar(s: &AppState, compact: bool, t: Colors) -> El {
     let mut rows = Vec::with_capacity(s.snap.rooms.len() + s.snap.invites.len() + 6);
     let show_invites = !s.snap.invites.is_empty();
     if show_invites {
@@ -182,7 +142,22 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
         .padding(t.sidebar_pad())
         .gap(8.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .child(sidebar_head(s, compact, t))
         .child(list)
+}
+
+/// The space switcher and search; in a narrow window also the way back to the room.
+fn sidebar_head(s: &AppState, compact: bool, t: Colors) -> El {
+    let mut top = row().key("sidebar-head").w_full().gap(4.0).center_y().child(switcher::trigger(s, t));
+    if compact {
+        top = top.child(super::nav_toggle(s, t));
+    }
+    col().w_full().gap(8.0).pb(4.0).child(top).child(
+        search_button("palette-open", "Search", crate::palette::shortcut_label(), t)
+            .w_full()
+            .help("Jump to a room, person or action")
+            .on_press(|s: &mut AppState, tx: &mut Tx| s.open_palette(tx)),
+    )
 }
 
 fn push_rooms(rows: &mut Vec<SidebarRow>, s: &AppState, rooms: &[&Room]) {
@@ -445,7 +420,7 @@ mod tests {
     #[test]
     fn navigation_and_sending_go_through_backend() {
         let mut rt = rt();
-        rt.click("space-s-home");
+        pick_space(&mut rt, Some("s-home"));
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-maya"));
         rt.click("room-r-notes");
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-notes"));
@@ -454,7 +429,7 @@ mod tests {
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-rune"));
         assert!(rt.state.snap.invites.is_empty());
 
-        rt.click("space-s-arbe");
+        pick_space(&mut rt, Some("s-arbe"));
         rt.click("room-r-general");
         rt.click("open-thread-m1");
         assert_eq!(rt.state.snap.active_thread.as_deref(), Some("m1"));
@@ -510,7 +485,7 @@ mod tests {
     #[test]
     fn dm_by_suggestion_or_id_and_reuse_the_existing_room() {
         let mut rt = app_rt();
-        rt.click("space-s-arbe");
+        pick_space(&mut rt, Some("s-arbe"));
         rt.click("new-toggle");
         rt.click("new-dm");
         type_text(&mut rt, "alex");

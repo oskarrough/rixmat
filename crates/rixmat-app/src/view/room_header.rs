@@ -17,9 +17,12 @@ static POPOUT: Icon = Icon {
     body: r#"<path d="M9 2.5h4.5V7M13.5 2.5 8 8M11.5 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub(super) fn room_header(s: &AppState, title: String, t: Colors) -> El {
+pub(super) fn room_header(s: &AppState, title: String, compact: bool, t: Colors) -> El {
     let room = s.snap.active_room_info();
     let mut left = row().gap(8.0).center_y().shrink().min_w(0.0);
+    if compact {
+        left = left.child(super::nav_toggle(s, t));
+    }
     if let Some(room) = room {
         left = left.child(avatar::avatar(
             s,

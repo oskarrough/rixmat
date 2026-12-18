@@ -515,13 +515,13 @@ mod tests {
         let heights =
             |rt: &Runtime<AppState>| ["composer-files", row.as_str()].map(|key| rect(rt, key).unwrap()[3]);
         let normal = heights(&rt);
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-appearance");
         rt.click("density-compact");
         rt.click("settings-close");
         let compact = heights(&rt);
         assert!(compact[0] < normal[0] && compact[1] < normal[1]);
-        rt.click("settings-open");
+        open_settings(&mut rt);
         rt.click("settings-appearance");
         rt.click("text-size-16");
         rt.click("settings-close");

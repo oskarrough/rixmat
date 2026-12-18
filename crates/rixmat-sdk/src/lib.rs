@@ -59,7 +59,8 @@ pub enum VerifyState {
 pub struct Space {
     pub id: String,
     pub name: String,
-    pub badge: String,
+    /// The space's avatar, an mxc URI.
+    pub avatar_url: Option<String>,
 }
 
 /// How loudly a room may bother the user.
@@ -548,8 +549,8 @@ impl FakeBackend {
             debug_inspector: false,
             max_upload_size: None,
             spaces: vec![
-                Space { id: "s-home".into(), name: "Home".into(), badge: "H".into() },
-                Space { id: "s-arbe".into(), name: "Arbe".into(), badge: "A".into() },
+                Space { id: "s-home".into(), name: "Home".into(), avatar_url: None },
+                Space { id: "s-arbe".into(), name: "Arbe".into(), avatar_url: None },
             ],
             active_space: None,
             rooms: vec![
@@ -1132,8 +1133,7 @@ impl Backend for FakeBackend {
                     return;
                 }
                 let id = format!("s-{}", self.next_id());
-                let badge = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-                self.state.spaces.push(Space { id, name: name.to_owned(), badge });
+                self.state.spaces.push(Space { id, name: name.to_owned(), avatar_url: None });
             }
             Action::StartDm(user_id) => self.start_dm(&user_id),
             Action::LeaveRoom(room_id) => {
@@ -1269,7 +1269,7 @@ mod tests {
         let mut fake = FakeBackend::new();
         fake.dispatch(Action::CreateSpace { name: "work".into() });
         let space = fake.snapshot().spaces.last().cloned().unwrap();
-        assert_eq!((space.name.as_str(), space.badge.as_str()), ("work", "W"));
+        assert_eq!(space.name, "work");
         fake.dispatch(Action::CreateRoom { name: " ".into(), encrypted: true, space_id: None });
         assert_eq!(fake.snapshot().rooms.len(), 4);
         fake.dispatch(Action::CreateRoom {

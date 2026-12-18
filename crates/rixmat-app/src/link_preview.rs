@@ -347,7 +347,7 @@ mod tests {
     }
 
     fn advanced(rt: &mut Runtime<AppState>, switch: &str) {
-        rt.click("settings-open");
+        open_settings(rt);
         rt.click("settings-advanced");
         rt.click(switch);
         rt.click("settings-close");
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn cards_fit_a_small_window_and_follow_text_size() {
-        let mut rt = sized_rt(480.0, 400.0);
+        let mut rt = sized_rt(480.0, 480.0);
         rt.click("nav-toggle");
         rt.click("room-r-notes");
         rt.frame(1.0 / 60.0);
@@ -382,10 +382,12 @@ mod tests {
         let card = rect(&rt, "link-n2").unwrap();
         assert!(card[0] >= feed[0] && card[0] + card[2] <= feed[0] + feed[2], "{card:?} in {feed:?}");
         let small = rect(&rt, "link-n1").unwrap();
-        rt.click("settings-open");
+        rt.click("nav-toggle");
+        open_settings(&mut rt);
         rt.click("settings-appearance");
         rt.click("text-size-16");
         rt.click("settings-close");
+        rt.click("room-r-notes");
         rt.frame(1.0 / 60.0);
         let big = rect(&rt, "link-n1").unwrap();
         assert!(big[3] > small[3], "{big:?} vs {small:?}");

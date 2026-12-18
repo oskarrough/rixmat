@@ -108,7 +108,7 @@ mod tests {
         assert_eq!(rt.state.theme.name, "Dusk");
         press(&mut rt, Key::Escape, Mods::NONE);
         assert!(rt.find("settings").is_none());
-        assert_eq!(rt.presented_focus_key(), Some("settings-open"));
+        assert_eq!(rt.presented_focus_key(), Some("space-switcher"));
 
         press(&mut rt, Key::Command('k'), Mods::CMD);
         type_text(&mut rt, "!settings");

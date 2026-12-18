@@ -842,8 +842,8 @@ impl Views {
                     .into_iter()
                     .map(|s| Space {
                         id: s.room_id.to_string(),
-                        badge: badge(&s.display_name),
                         name: s.display_name,
+                        avatar_url: s.avatar_url.map(|url| url.to_string()),
                     })
                     .collect();
                 let mut parents = HashMap::new();
@@ -1458,10 +1458,6 @@ fn sdk_mode(mode: NotificationMode) -> RoomNotificationMode {
     }
 }
 
-fn badge(name: &str) -> String {
-    name.trim_start_matches(['#', '!']).chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default()
-}
-
 fn pretty_json(json: &str) -> String {
     serde_json::from_str::<serde_json::Value>(json)
         .and_then(|v| serde_json::to_string_pretty(&v))
@@ -1523,12 +1519,6 @@ mod tests {
         let MessageKind::Video { clip, thumbnail } = message_kind(&video, &media) else { panic!() };
         assert_eq!(thumbnail.as_deref(), Some("mxc://example.org/thumb"));
         assert_eq!(clip.duration.unwrap().as_millis(), 4300);
-    }
-
-    #[test]
-    fn badges() {
-        assert_eq!(badge("#arbe"), "A");
-        assert_eq!(badge(""), "");
     }
 
     #[test]

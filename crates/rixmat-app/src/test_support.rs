@@ -28,8 +28,20 @@ pub(crate) fn type_text(rt: &mut Runtime<AppState>, t: &str) {
     press(rt, Key::Text(t.into()), Mods::NONE);
 }
 
-pub(crate) fn sign_out(rt: &mut Runtime<AppState>) {
+/// Settings, through the space switcher's menu.
+pub(crate) fn open_settings(rt: &mut Runtime<AppState>) {
+    rt.click("space-switcher");
     rt.click("settings-open");
+}
+
+/// A space (`None` for all rooms), through the space switcher's menu.
+pub(crate) fn pick_space(rt: &mut Runtime<AppState>, id: Option<&str>) {
+    rt.click("space-switcher");
+    rt.click(&id.map_or_else(|| "space-all".to_owned(), |id| format!("space-{id}")));
+}
+
+pub(crate) fn sign_out(rt: &mut Runtime<AppState>) {
+    open_settings(rt);
     rt.click("settings-account");
     rt.click("sign-out");
     assert!(rt.state.settings.is_none());
