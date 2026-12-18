@@ -4,8 +4,13 @@
 
 const USER_LINK: &str = "https://matrix.to/#/";
 
-/// The Markdown link that mentions `user_id` as `label`.
+/// The Markdown link that mentions `user_id` as `label`, or plain `label` when no link could
+/// carry that ID.
 pub fn link(label: &str, user_id: &str) -> String {
+    let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+    if user_id.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '\\')) {
+        return label;
+    }
     let mut out = String::with_capacity(label.len() + user_id.len() + 24);
     out.push('[');
     for c in label.chars() {
@@ -121,22 +126,32 @@ fn escape_html(s: &str) -> String {
 }
 
 /// A received `body` with each user its HTML `formatted` body links to made a mention link,
-/// labelled `@Name` however the sender's client wrote it.
+/// labelled `@Name` however the sender's client wrote it. Element X already writes them as
+/// Markdown links in the body; those are relabelled rather than wrapped again.
 pub fn linked_body(body: &str, formatted: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut rest = body;
     for (user_id, label) in html_mentions(formatted) {
-        let bare = label.trim_start_matches('@');
-        let Some(mut at) = rest.find(bare).filter(|_| !bare.is_empty()) else {
-            continue;
+        let bare = label.trim().trim_start_matches('@');
+        let named = rest.find(bare).filter(|_| !bare.is_empty());
+        let written = links(rest).into_iter().find(|l| l.user_id == user_id);
+        let (at, len) = match (written, named) {
+            (Some(l), named) if named.is_none_or(|at| at >= l.range.start) => {
+                (l.range.start, l.range.len())
+            }
+            (_, Some(mut at)) => {
+                let mut len = bare.len();
+                if rest[..at].ends_with('@') {
+                    at -= 1;
+                    len += 1;
+                }
+                (at, len)
+            }
+            _ => continue,
         };
-        let mut len = bare.len();
-        if rest[..at].ends_with('@') {
-            at -= 1;
-            len += 1;
-        }
+        let name = if bare.is_empty() { user_id.trim_start_matches('@') } else { bare };
         out.push_str(&rest[..at]);
-        out.push_str(&link(&format!("@{bare}"), &user_id));
+        out.push_str(&link(&format!("@{name}"), &user_id));
         rest = &rest[at + len..];
     }
     out.push_str(rest);
@@ -146,7 +161,8 @@ pub fn linked_body(body: &str, formatted: &str) -> String {
 /// The users an HTML body links to, with each link's text, in order.
 fn html_mentions(html: &str) -> Vec<(String, String)> {
     let mut found = Vec::new();
-    let mut rest = html;
+    // A rich reply's quoted fallback isn't part of what this message says.
+    let mut rest = html.split_once("</mx-reply>").map_or(html, |(_, after)| after);
     while let Some(open) = rest.find("<a ") {
         rest = &rest[open..];
         let Some(tag_end) = rest.find('>') else { break };
@@ -225,5 +241,23 @@ mod tests {
         );
         assert_eq!(outgoing(&body).body, "@Alice: and @Bob, site");
         assert_eq!(linked_body("no names", html), "no names");
+    }
+
+    #[test]
+    fn element_x_markdown_mentions_in_a_reply_become_one_pill() {
+        let html = "<mx-reply><blockquote><a href=\"https://matrix.to/#/!r:matrix.org/$e\">In reply to</a> \
+                    <a href=\"https://matrix.to/#/@oskarr:matrix.org\">@oskarr:matrix.org</a><br>hi</blockquote>\
+                    </mx-reply><a href=\"https://matrix.to/#/@victorutku:matrix.org\">victorutku</a> sure";
+        let body = "[victorutku](https://matrix.to/#/@victorutku:matrix.org) sure";
+        let linked = linked_body(body, html);
+        assert_eq!(linked, "[@victorutku](https://matrix.to/#/@victorutku:matrix.org) sure");
+        assert_eq!(links(&linked).len(), 1);
+        assert_eq!(outgoing(&linked).body, "@victorutku sure");
+    }
+
+    #[test]
+    fn a_mention_no_link_can_carry_stays_plain_text() {
+        assert_eq!(link(" @Bo\n b ", "@bo:x.org"), "[@Bo b](https://matrix.to/#/@bo:x.org)");
+        assert_eq!(link("@Bo", "@b o):x.org"), "@Bo");
     }
 }
