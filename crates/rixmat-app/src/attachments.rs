@@ -7,7 +7,8 @@ use crate::view::controls::{Look, pressable};
 use rixmat_sdk::{Action, Media};
 use rune::tok::radius;
 use rune::{
-    ClipboardContent, Cursor, El, FileDialogOptions, Icon, Image, SurfaceFit, Tx, col, el, icon, row, text,
+    ClipboardContent, ClipboardImage, Cursor, El, FileDialogOptions, Icon, Image, SurfaceFit, Tx, col, el,
+    icon, row, text,
 };
 use rune_kit::glyphs;
 use std::collections::HashMap;
@@ -113,7 +114,7 @@ impl Draft<'_> {
         let target = key.to_owned();
         let input = self.input();
         pane.on_paste_content(move |s: &mut AppState, content, tx| {
-            if s.paste_image(&paste, content) {
+            if s.paste_image(&paste, content, tx) {
                 tx.focus(input, false);
             }
         })
@@ -153,7 +154,7 @@ impl Draft<'_> {
 
     pub fn paste(self, s: &AppState, field: El) -> El {
         let Some(key) = self.key(s).map(str::to_owned) else { return field };
-        field.on_input_paste(move |s: &mut AppState, content, _| s.paste_image(&key, content))
+        field.on_input_paste(move |s: &mut AppState, content, tx| s.paste_image(&key, content, tx))
     }
 
     pub fn attach(self, s: &AppState, t: Colors) -> Option<El> {
@@ -253,6 +254,28 @@ pub(crate) fn size_label(n: u64) -> String {
     }
 }
 
+/// A clipboard image type we can stage, and the extension to send it under; BMP goes as PNG.
+fn pasted_type(mime: &str) -> Option<(String, &'static str)> {
+    let ext = match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" | "image/x-bmp" | "image/x-ms-bmp" => "png",
+        _ => return None,
+    };
+    Some((mime.to_owned(), ext))
+}
+
+fn to_png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).load(bytes);
+    image.wait().map_err(|e| format!("Couldn't read the pasted image: {e}"))?;
+    image
+        .to_rgba()
+        .and_then(|(w, h, rgba)| ClipboardImage::from_rgba(w, h, &rgba))
+        .map(|png| png.png().to_vec())
+        .ok_or_else(|| "Couldn't convert the pasted image".to_owned())
+}
+
 fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>, String> {
     let meta = path.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
@@ -298,9 +321,38 @@ impl AppState {
         }
     }
 
-    fn paste_image(&mut self, key: &str, content: &ClipboardContent) -> bool {
-        let Some(image) = content.image() else { return false };
-        self.stage_bytes(key, "pasted-image.png", image.png().to_vec());
+    /// Rune decodes only a PNG into `content.image()`; WSLg offers Windows images as `image/bmp`
+    /// alone, so other image types are read by MIME, and only when there's no text to paste.
+    fn paste_image(&mut self, key: &str, content: &ClipboardContent, tx: &mut Tx) -> bool {
+        if let Some(image) = content.image() {
+            self.stage_bytes(key, "pasted-image.png", image.png().to_vec());
+            return true;
+        }
+        if !content.files().is_empty() {
+            self.stage_paths(key, content.files());
+            return true;
+        }
+        if !content.text().trim().is_empty() {
+            return false;
+        }
+        let Some((mime, ext)) = content.offered_types().iter().find_map(|t| pasted_type(t)) else {
+            return false;
+        };
+        let id = self.files.reserve(key, format!("pasted-image.{ext}"));
+        let key = key.to_owned();
+        tx.read_clipboard_format(mime, move |s: &mut AppState, bytes, _| {
+            let convert = ext == "png";
+            let result = bytes.ok_or_else(|| "The clipboard no longer holds the image".to_owned());
+            match s.handle.clone() {
+                Some(handle) if convert => {
+                    std::thread::spawn(move || {
+                        let result = result.and_then(to_png);
+                        handle.update(move |s, _| s.file_loaded(&key, id, result));
+                    });
+                }
+                _ => s.file_loaded(&key, id, if convert { result.and_then(to_png) } else { result }),
+            }
+        });
         true
     }
 
@@ -496,7 +548,6 @@ mod tests {
     use super::*;
     use crate::test_support::*;
     use rixmat_sdk::MessageKind;
-    use rune::ClipboardImage;
 
     fn clipboard() -> ClipboardContent {
         let png = include_bytes!("../../rixmat-sdk/assets/avatar-design.png");
@@ -608,6 +659,99 @@ mod tests {
         assert!(rt.find("composer-files").is_some());
         sign_out(&mut rt);
         assert!(rt.state.files.staged.is_empty());
+    }
+
+    /// A 2×1 32-bit `BI_BITFIELDS` bitmap, the shape WSLg hands over for a Windows image.
+    fn wslg_bmp() -> Vec<u8> {
+        let le = |n: u32| n.to_le_bytes();
+        let mut b = b"BM".to_vec();
+        b.extend(le(66 + 8));
+        b.extend([0; 4]);
+        b.extend(le(66));
+        b.extend(le(40));
+        b.extend(le(2));
+        b.extend(le(1));
+        b.extend([1, 0, 32, 0]);
+        b.extend(le(3));
+        b.extend(le(8));
+        b.extend([0; 16]);
+        for mask in [0x00ff_0000, 0x0000_ff00, 0x0000_00ff] {
+            b.extend(le(mask));
+        }
+        b.extend([0, 0, 255, 0, 255, 0, 0, 0]);
+        b
+    }
+
+    /// Ctrl-V into the focused room composer with `offer` on the clipboard, then sends.
+    fn paste_and_send(offer: rune::ClipboardOffer) -> Runtime<AppState> {
+        let mut rt = app_rt();
+        let board = rune::clipboard::memory();
+        board.set_offer(offer);
+        rt.use_clipboard(&board);
+        rt.click("draft-input");
+        press(&mut rt, Key::Command('v'), Mods::CMD);
+        for i in 0..200 {
+            if rt.state.files.staged.values().flatten().all(|f| f.bytes.is_some()) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            rt.frame(1.0 + f64::from(i) / 60.0);
+        }
+        rt
+    }
+
+    fn sent(rt: &mut Runtime<AppState>) -> rixmat_sdk::Message {
+        assert!(rt.find("composer-files").is_some());
+        let before = rt.state.snap.messages.len();
+        press(rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.messages.len(), before + 1);
+        rt.state.snap.messages.last().unwrap().clone()
+    }
+
+    #[test]
+    fn pastes_a_windows_bitmap_as_png() {
+        let mut rt = paste_and_send(
+            rune::ClipboardOffer::new().mime("text/html", "<img>").mime("image/bmp", wslg_bmp()),
+        );
+        let png = rt.state.files.staged.values().flatten().next().unwrap().bytes.clone().unwrap();
+        let rgba = rune::image::png_rgba8(&png).unwrap();
+        assert_eq!(rgba.dimensions(), (2, 1));
+        assert_eq!(rgba.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        let msg = sent(&mut rt);
+        assert_eq!(msg.body, "pasted-image.png");
+        assert!(matches!(&msg.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/png"));
+        assert!(rt.state.draft.text.is_empty());
+    }
+
+    #[test]
+    fn pastes_a_jpeg_as_it_is() {
+        let jpeg = include_bytes!("../../rixmat-sdk/assets/sunset.jpg").to_vec();
+        let mut rt = paste_and_send(rune::ClipboardOffer::new().mime("image/jpeg", jpeg.clone()));
+        assert_eq!(rt.state.files.staged.values().flatten().next().unwrap().bytes.as_ref(), Some(&jpeg));
+        let msg = sent(&mut rt);
+        assert_eq!(msg.body, "pasted-image.jpg");
+        assert!(matches!(&msg.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/jpeg"));
+    }
+
+    #[test]
+    fn pastes_a_file_copied_in_a_file_manager() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cat.jpg");
+        std::fs::write(&path, include_bytes!("../../rixmat-sdk/assets/sunset.jpg")).unwrap();
+        let offer = rune::ClipboardOffer::new()
+            .mime("text/uri-list", format!("file://{}\r\n", path.display()))
+            .text(path.to_string_lossy());
+        let mut rt = paste_and_send(offer);
+        let msg = sent(&mut rt);
+        assert_eq!(msg.body, "cat.jpg");
+        assert!(matches!(&msg.kind, MessageKind::Image { mime: Some(m), .. } if m == "image/jpeg"));
+    }
+
+    #[test]
+    fn text_beside_a_bitmap_still_pastes_as_text() {
+        let rt = paste_and_send(rune::ClipboardOffer::new().text("A1\tB1").mime("image/bmp", wslg_bmp()));
+        assert!(rt.state.files.staged.is_empty());
+        assert_eq!(rt.state.draft.text, "A1\tB1");
     }
 
     #[test]
