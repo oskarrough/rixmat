@@ -52,7 +52,8 @@ fn spec() -> AppSpec<AppState> {
 /// Fake data with `--fake`, and always for headless renders so they never touch the network
 /// or the session on disk.
 fn app() -> App<AppState> {
-    App::new(spec()).on_popup_menu(menus::on_popup_menu)
+    // Rune rubber-bands trackpad scrolls on Linux; scroll flush to the ends instead.
+    App::new(spec()).on_popup_menu(menus::on_popup_menu).trackpad_momentum(false)
 }
 
 fn use_fake() -> bool {
