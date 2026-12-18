@@ -4,8 +4,9 @@ use crate::media;
 use crate::state::AppState;
 use crate::theme::Colors;
 use crate::view::{
+    controls::{Look, button},
     timeline::sender_name,
-    widgets::{error_bar, pill_btn},
+    widgets::error_bar,
 };
 use rixmat_sdk::{Message, MessageKind, Snapshot};
 use rune::{Cursor, Cx, El, Key, KeyEvent, SurfaceFit, Tx, col, el, row, text};
@@ -173,14 +174,14 @@ pub fn overlay(s: &AppState, cx: &Cx<AppState>, t: Colors) -> Option<El> {
         .fill(t.card)
         .child(text(metadata).font(t.label()).color(t.text).grow(1.0).min_w(0.0).shrink().truncate_middle())
         .child(
-            pill_btn("viewer-save", "Save", false, t)
+            button("viewer-save", "Save", Look::Default, t)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| save(s, &save_id, tx)),
         )
         .children(matches!(m.kind, MessageKind::Image { .. }).then(|| {
-            pill_btn("viewer-copy", "Copy image", false, t)
+            button("viewer-copy", "Copy image", Look::Default, t)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| copy(s, &copy_id, tx))
         }))
-        .child(pill_btn("viewer-close", "Close", false, t).on_press(close));
+        .child(button("viewer-close", "Close", Look::Ghost, t).on_press(close));
     Some(
         col()
             .key(image_zoom::KEY)

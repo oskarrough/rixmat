@@ -4,10 +4,12 @@
 
 use crate::state::AppState;
 use crate::theme::{self, Colors, ThemeDoc};
-use crate::view::widgets::field;
+use crate::view::controls::{field, search_field};
 use rixmat_sdk::{Action, RoomAddress, Snapshot};
 use rune::tok::radius;
-use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, hairline, row, spacer, text,
+};
 
 const PER_GROUP: usize = 5;
 const SCOPED: usize = 30;
@@ -407,8 +409,8 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
                 .gap(10.0)
                 .center_y()
                 .radius(radius::SM)
-                .fill(if on { c.accent.alpha(0.2) } else { Color::TRANSPARENT })
-                .hover_fill(c.hover)
+                .fill(if on { c.selected() } else { Color::TRANSPARENT })
+                .hover_fill(if on { c.selected() } else { c.step(2.0) })
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.run_palette(i, tx))
                 .child(text(it.label.clone()).font(c.body()).color(c.text).shrink().truncate())
                 .child(spacer())
@@ -426,11 +428,6 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
         "Jump to a room, person or action…".into(),
         c,
     )
-    .w_full()
-    .border(0.0, Color::TRANSPARENT)
-    .fill(Color::TRANSPARENT)
-    .h(44.0)
-    .px(14.0)
     .autofocus()
     .on_edit(|s: &mut AppState| &mut s.palette.query)
     .on_input_change(|s: &mut AppState, _: &mut Tx| s.palette.selected = 0)
@@ -451,7 +448,7 @@ pub fn overlay(s: &AppState, c: Colors) -> Option<El> {
         .fill(c.card)
         .border(1.0, c.card_border)
         .clip_corners([radius::MD; 4])
-        .child(input)
+        .child(el().w_full().padding(10.0).child(search_field(input, c).w_full()))
         .child(hairline(c.card_border))
         .child(
             col()

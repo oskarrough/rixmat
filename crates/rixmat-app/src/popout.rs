@@ -5,8 +5,8 @@
 use crate::attachments::Draft;
 use crate::state::AppState;
 use crate::view::composer::{composer, composer_input, composer_lines};
+use crate::view::controls::{Look, button};
 use crate::view::feed::feed;
-use crate::view::widgets::pill_btn;
 use rixmat_sdk::Action;
 use rune::{
     Cx, El, ScrollSpec, SharedWindowSpec, TextEdit, Tx, WindowHandle, col, hairline, row, spacer, text,
@@ -205,8 +205,8 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
             s.mention_draft_changed(field.clone());
         })
         .on_submit(move |s: &mut AppState, _| s.send_popout(&submit_key));
-    let send =
-        pill_btn("popout-send", "Send", true, t).on_press(move |s: &mut AppState| s.send_popout(&send_key));
+    let send = button("popout-send", "Send", Look::Primary, t)
+        .on_press(move |s: &mut AppState| s.send_popout(&send_key));
     let draft = Draft::Popout(key);
     let composer = composer(s, draft, input, lines, send, t);
 

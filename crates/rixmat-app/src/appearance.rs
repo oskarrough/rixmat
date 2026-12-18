@@ -2,10 +2,9 @@
 //! Everything here saves through `AppState`'s prefs path; the view paints with what `Colors`
 //! carries, so the look applies the moment a choice changes.
 
-use crate::settings::control;
 use crate::state::AppState;
 use crate::theme::{self, Colors, Density, Slot, ThemeDoc};
-use crate::view::widgets::{field, pill_btn};
+use crate::view::controls::{Look, button, field, row_btn, segment, segmented};
 use rune::{El, TextEdit, Tx, col, el, row, text};
 
 /// What the selected custom theme's editor currently holds, and what it was loaded from.
@@ -207,7 +206,6 @@ fn hex_field(s: &AppState, slot: Slot, t: Colors) -> El {
             t,
         )
         .w_full()
-        .h(30.0)
         .on_edit(move |s: &mut AppState| &mut s.appearance.hex[idx])
         .on_input_change(move |s: &mut AppState, _: &mut Tx| s.apply_hex(slot)),
     )
@@ -222,32 +220,32 @@ pub(crate) fn section(s: &AppState, t: Colors) -> El {
     let mut list = col().w_full().gap(t.list_gap());
     for (i, doc) in docs.iter().enumerate() {
         let active = doc == &s.theme;
-        let mut button = control(&format!("theme-{i}"), &doc.name, t)
+        let mut item = row_btn(&format!("theme-{i}"), &doc.name, active, t)
             .py(6.0)
-            .a11y_selected(active)
             .child(swatch(theme::resolve(doc, t.prefer_dark), t))
             .child(text(doc.name.clone()).font(t.body()).color(t.text).grow(1.0).shrink().truncate());
         if active {
-            button = button.fill(t.accent.alpha(0.18)).child(text("Active").font(t.label()).color(t.text));
+            item = item.child(text("Active").font(t.label()).color(t.text));
         }
         let picked = doc.clone();
-        list = list
-            .child(button.on_press(move |s: &mut AppState| s.select_theme(picked.clone(), t.prefer_dark)));
+        list =
+            list.child(item.on_press(move |s: &mut AppState| s.select_theme(picked.clone(), t.prefer_dark)));
     }
 
     let custom = theme::preset(&s.theme.name).is_none();
-    let mut actions = row()
-        .w_full()
-        .gap(8.0)
-        .flex_wrap()
-        .child(pill_btn("theme-duplicate", "Duplicate", false, t).on_press(AppState::duplicate_theme));
+    let mut actions =
+        row().w_full().gap(8.0).flex_wrap().child(
+            button("theme-duplicate", "Duplicate", Look::Default, t).on_press(AppState::duplicate_theme),
+        );
     if custom {
         actions = actions
             .child(
-                pill_btn("theme-copy-json", "Copy as JSON", false, t)
+                button("theme-copy-json", "Copy as JSON", Look::Default, t)
                     .on_press(|s: &mut AppState, tx: &mut Tx| tx.copy(s.theme.to_json())),
             )
-            .child(pill_btn("theme-delete", "Delete", false, t).on_press(AppState::delete_selected_theme));
+            .child(
+                button("theme-delete", "Delete", Look::Danger, t).on_press(AppState::delete_selected_theme),
+            );
     }
 
     let mut theme_body = col().w_full().gap(10.0).child(list).child(actions);
@@ -267,7 +265,6 @@ pub(crate) fn section(s: &AppState, t: Colors) -> El {
                             field(&s.appearance.rename, "theme-name", "Theme name", "Name".into(), t)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .h(30.0)
                                 .on_edit(|s: &mut AppState| &mut s.appearance.rename)
                                 .on_input_change(|s: &mut AppState, _: &mut Tx| s.rename_selected()),
                         ),
@@ -310,36 +307,36 @@ pub(crate) fn section(s: &AppState, t: Colors) -> El {
                         )
                         .grow(1.0)
                         .min_w(0.0)
-                        .h(30.0)
                         .on_edit(|s: &mut AppState| &mut s.appearance.import)
                         .on_input_change(|s: &mut AppState, _: &mut Tx| s.appearance.import_error = None)
                         .on_submit(|s: &mut AppState, _| s.import_theme()),
                     )
-                    .child(pill_btn("theme-import-add", "Add", true, t).on_press(AppState::import_theme)),
+                    .child(
+                        button("theme-import-add", "Add", Look::Primary, t).on_press(AppState::import_theme),
+                    ),
             )
             .children(error),
     );
 
-    let sizes = row()
-        .w_full()
-        .gap(6.0)
-        .center_y()
-        .child(text("Size").font(t.label()).color(t.text_secondary))
-        .children(theme::TEXT_SIZES.iter().map(|&size| {
-            pill_btn(&format!("text-size-{size}"), &size.to_string(), s.text_size == size, t)
+    let sizes = segmented(
+        theme::TEXT_SIZES.iter().map(|&size| {
+            segment(&format!("text-size-{size}"), &size.to_string(), s.text_size == size, t)
                 .on_press(move |s: &mut AppState| s.set_text_size(size))
-        }));
+        }),
+        t,
+    );
 
-    let densities = row().w_full().gap(6.0).children(
+    let densities = segmented(
         [
             (Density::Comfortable, "Comfortable", "density-comfortable"),
             (Density::Compact, "Compact", "density-compact"),
         ]
         .into_iter()
         .map(|(density, label, key)| {
-            pill_btn(key, label, s.density == density, t)
+            segment(key, label, s.density == density, t)
                 .on_press(move |s: &mut AppState| s.set_density(density))
         }),
+        t,
     );
 
     col()

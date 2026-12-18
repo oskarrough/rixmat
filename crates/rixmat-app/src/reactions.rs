@@ -7,11 +7,12 @@ mod picker;
 pub use picker::{Picker, popover};
 
 use crate::state::AppState;
+use crate::view::controls::{Look, pressable};
 use crate::{popout, theme::Colors};
 use emoji::EMOJI;
 use rixmat_sdk::{Action, Message, Reaction};
 use rune::tok::radius;
-use rune::{Cursor, El, HasPopup, Icon, TextStyle, Tx, el, icon, row, text};
+use rune::{El, HasPopup, Icon, TextStyle, Tx, el, icon, row, text};
 use rune_kit::glyphs;
 
 static ADD: Icon = Icon {
@@ -25,20 +26,9 @@ static THREAD: Icon = Icon {
     body: r#"<path d="M3 17V5q0-2 2-2h10q2 0 2 2v7q0 2-2 2H7zM7 7h6M7 10h4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+/// A message-bar button: a ghost control at the bar's size.
 pub(crate) fn button(key: String, label: &str, t: Colors) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(1.5, 0.0, t.accent)
-        .cursor(Cursor::Pointer)
-        .size(27.0, 26.0)
-        .center()
-        .radius(radius::SM)
-        .hover(t.control_track)
-        .press(t.press)
+    pressable(&key, label, Look::Ghost, t).size(27.0, 26.0).px(0.0)
 }
 
 fn add_button(m: &Message, window: Option<&str>, key: String, open: bool, t: Colors) -> El {
@@ -56,7 +46,7 @@ fn add_button(m: &Message, window: Option<&str>, key: String, open: bool, t: Col
 fn chip(m: &Message, r: &Reaction, t: Colors) -> El {
     let (id, key) = (m.id.clone(), r.key.clone());
     let label = format!("{} · {}", key, r.count);
-    let fg = if r.by_me { t.accent } else { t.text_secondary };
+    let fg = if r.by_me { t.text } else { t.text_secondary };
     button(format!("react-{id}-{key}"), &label, t)
         .a11y_selected(r.by_me)
         .help(if r.by_me { "Remove your reaction" } else { "Add your reaction" })
@@ -65,7 +55,8 @@ fn chip(m: &Message, r: &Reaction, t: Colors) -> El {
         .px(8.0)
         .gap(5.0)
         .radius(12.0)
-        .fill(if r.by_me { t.accent.alpha(0.13) } else { t.control_track })
+        .fill(if r.by_me { t.selected() } else { t.step(1.0) })
+        .hover_fill(if r.by_me { t.accent.alpha(t.selected().a + 0.08) } else { t.step(3.0) })
         .border(1.0, if r.by_me { t.accent } else { t.card_border })
         .hover_border(t.accent)
         .on_press(move |s: &mut AppState| s.react(id.clone(), &key))
@@ -175,7 +166,7 @@ pub fn attach(
             add_button(m, window, more.clone(), open(&more), t)
                 .size(26.0, 24.0)
                 .radius(12.0)
-                .fill(t.control_track)
+                .fill(t.step(1.0))
                 .child(icon(&glyphs::PLUS, 14.0).color(t.text_secondary)),
         );
     }

@@ -1,4 +1,5 @@
 pub(crate) mod composer;
+pub(crate) mod controls;
 pub(crate) mod feed;
 pub(crate) mod members;
 pub(crate) mod pins;
@@ -64,6 +65,9 @@ const UI_MOTION: Spring = Spring::new(0.12, 0.0);
 
 pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let t = s.colors(cx.system_dark());
+    if s.controls_sheet {
+        return controls::sheet(t);
+    }
     if s.snap.auth != AuthState::SignedIn {
         return signin::view(s, t);
     }

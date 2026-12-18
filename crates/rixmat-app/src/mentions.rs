@@ -436,8 +436,8 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
                 .gap(8.0)
                 .center_y()
                 .radius(radius::SM)
-                .fill(if selected { t.accent.alpha(0.18) } else { Color::TRANSPARENT })
-                .hover_fill(t.hover)
+                .fill(if selected { t.selected() } else { Color::TRANSPARENT })
+                .hover_fill(if selected { t.selected() } else { t.step(2.0) })
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.insert_mention(i);
                     tx.focus(input, false);

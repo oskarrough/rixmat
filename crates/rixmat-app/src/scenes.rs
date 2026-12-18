@@ -9,7 +9,13 @@ use rixmat_sdk::{Action, AuthState, Person, mentions};
 type Scene = (&'static str, fn(&mut AppState));
 
 pub(crate) const SCENES: &[Scene] = &[
+    ("controls", |s| controls_scene(s, false)),
+    ("controls-paper", |s| controls_scene(s, true)),
     ("settings", AppState::open_settings),
+    ("settings-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.open_settings();
+    }),
     ("appearance", |s| {
         if let Ok(doc) = theme::import("background = '#11141a'\nforeground = '#e8ebf2'\naccent = '#ff9e64'") {
             s.custom_themes.push(doc.clone());
@@ -28,6 +34,12 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("advanced", |s| s.settings = Some(settings::Section::Advanced)),
     ("palette", |s| {
+        s.palette.open = true;
+        s.palette.query.replace_text("a");
+        s.palette.selected = 1;
+    }),
+    ("palette-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
         s.palette.open = true;
         s.palette.query.replace_text("a");
         s.palette.selected = 1;
@@ -137,6 +149,10 @@ pub(crate) const SCENES: &[Scene] = &[
         s.snap.last_error = Some("Cannot invite @bob:localhost: User not found".into());
     }),
     ("signin", |s| s.dispatch(Action::SignOut)),
+    ("signin-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.dispatch(Action::SignOut);
+    }),
     ("signin-password", |s| {
         s.dispatch(Action::SignOut);
         s.signin.use_password = true;
@@ -348,4 +364,13 @@ fn new_scene(s: &mut AppState, kind: NewKind, paper: bool) {
     s.creating = true;
     s.new_kind = kind;
     s.nav_open = true;
+}
+
+/// Every control in every state; one real hover sits beside its painted twin.
+fn controls_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.controls_sheet = true;
+    rune::scene_hover("sheet-ghost-hover");
 }

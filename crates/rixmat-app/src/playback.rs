@@ -1,6 +1,10 @@
 //! One stream across the account. Only a press requests the full attachment.
 use crate::{
-    attachments::size_label, link_preview::PLAY, state::AppState, theme::Colors, view::widgets::pill_btn,
+    attachments::size_label,
+    link_preview::PLAY,
+    state::AppState,
+    theme::Colors,
+    view::controls::{Look, button},
 };
 use rixmat_sdk::{Clip, Media, Message, MessageKind};
 use rune::{
@@ -152,7 +156,7 @@ fn controls(active: Option<&Playback>, m: &Message, clip: &Clip, key: &str, t: C
     let loading = active.is_some() && player.is_none();
     let mut bar = row().center_y().gap(t.feed_gap()).w_full();
     let d = t.body().size * 2.1;
-    let button = el()
+    let play = el()
         .key(format!("play-{key}"))
         .size(d, d)
         .radius(d / 2.0)
@@ -166,7 +170,7 @@ fn controls(active: Option<&Playback>, m: &Message, clip: &Clip, key: &str, t: C
     } else {
         "Play"
     };
-    bar = bar.child(if m.acknowledged() { toggle(button, &m.id, label) } else { button });
+    bar = bar.child(if m.acknowledged() { toggle(play, &m.id, label) } else { play });
     if let Some(p) = player {
         let elapsed = p.time();
         let mut time = timestamp(elapsed);
@@ -196,7 +200,7 @@ fn controls(active: Option<&Playback>, m: &Message, clip: &Clip, key: &str, t: C
         if !p.is_audio() {
             let p = p.clone();
             bar = bar.child(
-                pill_btn(&format!("mute-{key}"), if p.muted() { "Unmute" } else { "Mute" }, false, t)
+                button(&format!("mute-{key}"), if p.muted() { "Unmute" } else { "Mute" }, Look::Default, t)
                     .on_press(move |_: &mut AppState, _: &mut Tx| p.set_muted(!p.muted())),
             );
         }
@@ -224,7 +228,7 @@ pub(crate) fn card(s: &AppState, m: &Message, clip: &Clip, t: Colors) -> El {
         bar = row().center_y().gap(t.feed_gap()).w_full().child(metadata(clip, t));
         if m.acknowledged() {
             bar = bar.child(
-                pill_btn(&format!("expand-{id}"), "Expand", false, t)
+                button(&format!("expand-{id}"), "Expand", Look::Default, t)
                     .on_press(move |s: &mut AppState, tx: &mut Tx| s.open_image(tx.window_key(), &id)),
             );
         }
@@ -235,7 +239,7 @@ pub(crate) fn card(s: &AppState, m: &Message, clip: &Clip, t: Colors) -> El {
         let url = clip.mxc_url.clone();
         let name = clip.filename.clone();
         bar = bar.child(
-            pill_btn(&format!("save-{}", m.id), "Save", false, t)
+            button(&format!("save-{}", m.id), "Save", Look::Default, t)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| s.save_file(&url, &name, tx)),
         );
     }

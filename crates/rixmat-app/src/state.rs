@@ -77,6 +77,8 @@ pub(crate) struct AppState {
     pub(crate) notifier: notify::Notifier,
     /// Whether the window has focus, so the open room doesn't notify.
     pub(crate) focused: bool,
+    /// `--scene controls` shows the controls sheet instead of the app.
+    pub(crate) controls_sheet: bool,
     /// The "New" line Escape dismissed, by the message it stood above.
     pub(crate) new_line_seen: Option<String>,
 }
@@ -140,6 +142,7 @@ impl AppState {
             popouts: Vec::new(),
             notifier: notify::Notifier::default(),
             focused: true,
+            controls_sheet: false,
             new_line_seen: None,
         }
     }

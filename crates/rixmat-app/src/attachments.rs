@@ -3,11 +3,13 @@
 use crate::reply_edit;
 use crate::state::AppState;
 use crate::theme::Colors;
+use crate::view::controls::{Look, pressable};
 use rixmat_sdk::{Action, Media};
 use rune::tok::radius;
 use rune::{
     ClipboardContent, Cursor, El, FileDialogOptions, Icon, Image, SurfaceFit, Tx, col, el, icon, row, text,
 };
+use rune_kit::glyphs;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -196,7 +198,7 @@ impl Draft<'_> {
             let remove = button(format!("{}-remove-{i}", self.row()), format!("Remove {}", file.name), t)
                 .w(20.0)
                 .h(22.0)
-                .child(text("×").font(t.body()).color(t.text_secondary))
+                .child(icon(&glyphs::CLOSE, 12.0).color(t.text_secondary))
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     s.files.remove(&target, id);
                     tx.focus(input, false);
@@ -230,17 +232,9 @@ impl Draft<'_> {
     }
 }
 
+/// A glyph button inside the composer frame, at the frame's line height.
 fn button(key: String, label: String, t: Colors) -> El {
-    el().key(key)
-        .label(label.clone())
-        .help(label)
-        .focusable(true)
-        .press_on_return()
-        .cursor(Cursor::Pointer)
-        .center()
-        .radius(radius::SM)
-        .hover_fill(t.hover)
-        .press_fill(t.press)
+    pressable(&key, &label, Look::Ghost, t).help(label).px(0.0)
 }
 
 fn file_label(name: &str, size: &str, t: Colors) -> El {

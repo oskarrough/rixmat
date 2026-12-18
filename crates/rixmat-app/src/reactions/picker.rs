@@ -4,7 +4,7 @@
 use super::emoji::{EMOJI, Emoji};
 use crate::state::AppState;
 use crate::theme::Colors;
-use crate::view::widgets::field;
+use crate::view::controls::{field, search_field};
 use rune::tok::radius;
 use rune::{Align, Cursor, El, Key, KeyEvent, ScrollSpec, Side, TextEdit, TextStyle, Tx, col, el, row, text};
 
@@ -75,7 +75,6 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
     let p = s.emoji.as_ref().filter(|p| p.in_window(window))?;
     let results: Vec<_> = p.results().collect();
     let mut search = field(&p.search, "emoji-search", "Search emoji", "Search emoji".into(), t)
-        .w_full()
         .autofocus()
         .controls("emoji-list")
         .on_edit_opt(|s: &mut AppState| s.emoji.as_mut().map(|p| &mut p.search))
@@ -125,11 +124,11 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
                 .size(CELL, CELL)
                 .center()
                 .radius(radius::SM)
-                .hover(t.control_track)
+                .hover_fill(t.step(2.0))
                 .preserve_focus_on_press(true)
                 .on_press(move |s: &mut AppState| pick(s, emoji))
                 .child(text(emoji).font(TextStyle::new(21.0, 400.0)).color(t.text));
-            if selected { tile.fill(t.accent.alpha(0.18)).border(1.0, t.accent) } else { tile }
+            if selected { tile.fill(t.selected()) } else { tile }
         })));
     }
     Some(
@@ -148,7 +147,7 @@ pub fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
             .anchored_fit(p.anchor.clone(), Side::Bottom, Align::End, 6.0)
             .modal(true, |s: &mut AppState| s.emoji = None)
             .focus_return(p.anchor.clone())
-            .child(search)
+            .child(search_field(search, t).w_full())
             .child(grid),
     )
 }

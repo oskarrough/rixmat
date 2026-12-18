@@ -421,6 +421,27 @@ impl Colors {
         self.scaled(type_::TITLE)
     }
 
+    /// Buttons' and fields' height: one per density, taller only when the text needs it.
+    pub fn control_h(self) -> f32 {
+        let base: f32 = if self.compact() { 24.0 } else { 28.0 };
+        base.max(self.body().line_px() + 8.0)
+    }
+
+    /// A button's label.
+    pub fn control_font(self) -> TextStyle {
+        TextStyle { weight: 500.0, ..self.body() }
+    }
+
+    /// `n` steps of the text colour laid over what's below: controls' fills, hover and press.
+    pub fn step(self, n: f32) -> Color {
+        self.text.alpha(n * if self.dark { 0.04 } else { 0.06 })
+    }
+
+    /// The tint of a selected row or a control that is on.
+    pub fn selected(self) -> Color {
+        self.accent.alpha(if self.dark { 0.22 } else { 0.16 })
+    }
+
     fn scaled(self, style: TextStyle) -> TextStyle {
         let k = self.text_size as f32 / BASE_TEXT_SIZE as f32;
         TextStyle { size: style.size * k, ..style }
@@ -566,8 +587,9 @@ fn derive(bg: Color, fg: Color, accent: Color, extras: Overrides, text_size: u8,
             separator: over(0.07, 0.13),
             control_track: over(0.05, 0.13),
             control_off: over(0.085, 0.2),
-            hover: over(0.03, 0.07),
-            press: over(0.06, 0.12),
+            // A row's or ghost control's hover and press: the same steps as `Colors::step`.
+            hover: over(0.08, 0.12),
+            press: over(0.12, 0.18),
             ..stock
         },
         accent,

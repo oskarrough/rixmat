@@ -2,7 +2,7 @@
 
 use crate::state::AppState;
 use crate::theme::Colors;
-use crate::view::widgets::{field, pill_btn};
+use crate::view::controls::{Look, button, field};
 use rixmat_sdk::{Action, AuthState};
 use rune::{El, TextEdit, Tx, col, row, spacer, text};
 
@@ -39,7 +39,7 @@ impl SignInForm {
 }
 
 fn primary(key: &str, label: &str, t: Colors) -> El {
-    pill_btn(key, label, true, t).w_full().h(crate::view::composer::COMPOSER_H)
+    button(key, label, Look::Primary, t).w_full()
 }
 
 fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> El {
@@ -88,7 +88,7 @@ fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> E
     let toggle = if f.use_password { "Use browser sign-in" } else { "Use password (local dev)" };
     card.child(
         row().child(spacer()).child(
-            pill_btn("toggle-password", toggle, false, t)
+            button("toggle-password", toggle, Look::Ghost, t)
                 .on_press(|s: &mut AppState| s.signin.use_password = !s.signin.use_password),
         ),
     )
@@ -114,11 +114,11 @@ fn waiting(auth_url: &str, t: Colors) -> El {
                 .child(spacer())
                 .child({
                     let url = auth_url.to_owned();
-                    pill_btn("copy-auth-url", "Copy link", false, t)
+                    button("copy-auth-url", "Copy link", Look::Default, t)
                         .on_press(move |_: &mut AppState, tx: &mut Tx| tx.copy(url.clone()))
                 })
                 .child(
-                    pill_btn("cancel-signin", "Cancel", false, t)
+                    button("cancel-signin", "Cancel", Look::Default, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::CancelSignIn)),
                 ),
         )

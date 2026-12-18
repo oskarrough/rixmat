@@ -1,5 +1,5 @@
+use super::controls::icon_btn;
 use super::pins::PIN;
-use super::widgets::icon_btn;
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::{popout, theme::Colors};

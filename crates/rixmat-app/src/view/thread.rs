@@ -1,7 +1,7 @@
 use super::THREAD_W;
 use super::composer::{composer, composer_input};
+use super::controls::{Look, button};
 use super::feed::feed;
-use super::widgets::pill_btn;
 use crate::attachments::Draft;
 use crate::gif_picker::Composer;
 use crate::mentions::Field;
@@ -16,7 +16,7 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
     let feed =
         feed(s, &s.snap.thread_messages(), true, None, None, t).px(t.feed_pad() - 8.0).py(t.feed_pad() - 6.0);
     let close = |label: &str| {
-        pill_btn("close-thread", label, false, t)
+        button("close-thread", label, Look::Ghost, t)
             .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None)))
     };
     let mut header = row().w_full().h(42.0).px(14.0).center_y().gap(6.0);
@@ -25,7 +25,7 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
     }
     header =
         header.child(text("Thread").font(t.title()).color(t.text).shrink().truncate()).child(spacer()).child(
-            pill_btn("popout-thread", "Pop out", false, t)
+            button("popout-thread", "Pop out", Look::Ghost, t)
                 .help("Open this thread in its own window")
                 .on_press(|s: &mut AppState, tx: &mut rune::Tx| {
                     let (Some(room_id), Some(root)) =
@@ -55,7 +55,7 @@ pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -
             s.composer_key(&surface, ev, tx)
         })
         .on_submit(|s: &mut AppState, _| s.send_thread());
-    let send = pill_btn("send-thread", "Reply", true, t).on_press(|s: &mut AppState| s.send_thread());
+    let send = button("send-thread", "Reply", Look::Primary, t).on_press(|s: &mut AppState| s.send_thread());
 
     let pane = col().key("thread-pane").h_full().min_h(0.0).fill(t.card);
     let pane = if beside {

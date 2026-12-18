@@ -4,8 +4,8 @@
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::theme::Colors;
+use crate::view::controls::{GAP, Look, button, field, primary_row, search_field};
 use crate::view::sidebar::NewKind;
-use crate::view::widgets::{GAP, button, input, pill_btn, primary_row};
 use rixmat_sdk::{Action, DirectoryQuery, PublicRoom, RoomAddress};
 use rune::{El, TextEdit, Tx, WakeKey, col, row, text};
 use std::time::Duration;
@@ -127,18 +127,28 @@ pub(crate) fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
 pub(crate) fn form(s: &AppState, t: Colors) -> Vec<El> {
     let address = RoomAddress::parse(&s.join.address.text);
     let mut out = vec![
-        input(&s.join.address, "join-input", "Room address or search", "#room:server or search", t)
-            .w_full()
+        search_field(
+            field(
+                &s.join.address,
+                "join-input",
+                "Room address or search",
+                "#room:server or search".into(),
+                t,
+            )
             .on_edit(|s: &mut AppState| &mut s.join.address)
             .on_submit(|s: &mut AppState, _| s.join_typed())
             .on_escape(|s: &mut AppState, _: &mut Tx| s.close_new()),
+            t,
+        )
+        .w_full(),
     ];
     if let Some(error) = s.join_error() {
         out.push(text(error.to_owned()).key("join-error").font(t.label()).color(t.danger).wrap().w_full());
     }
     if let Some(a) = address {
         out.push(primary_row(
-            button("join-address", "Join", true, t).on_press(move |s: &mut AppState| s.join_room(a.clone())),
+            button("join-address", "Join", Look::Primary, t)
+                .on_press(move |s: &mut AppState| s.join_room(a.clone())),
         ));
     }
     out.push(
@@ -148,7 +158,7 @@ pub(crate) fn form(s: &AppState, t: Colors) -> Vec<El> {
             .center_y()
             .child(text("Public rooms").font(t.label()).color(t.text_secondary).grow(1.0).shrink().truncate())
             .child(
-                input(&s.join.server, "join-server", "Server", "your server", t)
+                field(&s.join.server, "join-server", "Server", "your server".into(), t)
                     .w(110.0)
                     .shrink()
                     .on_edit(|s: &mut AppState| &mut s.join.server)
@@ -177,7 +187,7 @@ fn directory(s: &AppState, t: Colors) -> El {
         list = list.child(note("Loading…".into()));
     } else if found.more {
         list = list.child(
-            button("directory-more", "More", false, t)
+            button("directory-more", "More", Look::Default, t)
                 .w_full()
                 .on_press(|s: &mut AppState| s.join.query.pages = s.join.query.pages.max(1) + 1),
         );
@@ -191,12 +201,12 @@ fn public_room(s: &AppState, room: &PublicRoom, t: Colors) -> El {
     let address =
         RoomAddress { room: room.alias.clone().unwrap_or_else(|| room.id.clone()), via: Vec::new() };
     let action = if joined {
-        pill_btn(&format!("open-{}", room.id), "Open", false, t).on_press(move |s: &mut AppState| {
+        button(&format!("open-{}", room.id), "Open", Look::Default, t).on_press(move |s: &mut AppState| {
             s.dispatch(Action::SelectSpace(None));
             s.open_room(id.clone());
         })
     } else {
-        pill_btn(&format!("join-{}", room.id), "Join", true, t)
+        button(&format!("join-{}", room.id), "Join", Look::Default, t)
             .on_press(move |s: &mut AppState| s.join_room(address.clone()))
     };
     let about =

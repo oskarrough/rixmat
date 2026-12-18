@@ -1,5 +1,6 @@
+use super::controls::{Look, button};
 use super::timeline::sender_name;
-use super::widgets::{error_bar, pill_btn};
+use super::widgets::error_bar;
 use crate::state::AppState;
 use crate::{media, reply_edit, theme::Colors};
 use rixmat_sdk::{Action, Message, excerpt};
@@ -29,7 +30,7 @@ impl AppState {
 pub(super) fn pane(s: &AppState, beside: bool, t: Colors) -> El {
     let mut pane = col().key("pins-pane").h_full().min_h(0.0).fill(t.card);
     pane = if beside { pane.w(super::THREAD_W) } else { pane.grow(1.0).shrink().children(error_bar(s, t)) };
-    let close = pill_btn("pins-close", if beside { "Close" } else { "← Back" }, false, t)
+    let close = button("pins-close", if beside { "Close" } else { "← Back" }, Look::Ghost, t)
         .on_press(|s: &mut AppState| s.pins_open = false);
     let mut head = row().w_full().h(46.0).px(14.0).gap(8.0).center_y();
     let label = text("Pinned messages").font(t.title()).color(t.text);
@@ -61,7 +62,7 @@ fn pin(s: &AppState, id: &str, beside: bool, t: Colors) -> El {
     {
         let event_id = id.to_owned();
         head = head.child(spacer()).child(
-            pill_btn(&format!("unpin-{id}"), "Unpin", false, t).group_opacity(0.0, 1.0).on_press(
+            button(&format!("unpin-{id}"), "Unpin", Look::Default, t).group_opacity(0.0, 1.0).on_press(
                 move |s: &mut AppState| {
                     s.dispatch(Action::PinMessage {
                         room_id: room_id.clone(),

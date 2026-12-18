@@ -40,6 +40,7 @@ pub(crate) fn composer(s: &AppState, draft: Draft<'_>, input: El, lines: usize, 
         .radius(radius::SM)
         .fill(t.bg)
         .border(1.0, t.card_border)
+        .hover_border(t.step(6.0))
         .focus_within_ring(1.0, -1.0, t.accent)
         .children(draft.chips(s, t))
         .child(

@@ -2,10 +2,10 @@ use crate::appearance;
 use crate::avatar;
 use crate::state::AppState;
 use crate::theme::Colors;
-use crate::view::widgets::{field, pill_btn};
+use crate::view::controls::{Look, button, field, row_btn, switch_row};
 use rixmat_sdk::{Action, VerifyState};
 use rune::tok::radius;
-use rune::{Cursor, El, ScrollSpec, col, el, hairline, row, spacer, text};
+use rune::{El, ScrollSpec, col, hairline, row, spacer, text};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Section {
@@ -40,52 +40,8 @@ impl AppState {
     }
 }
 
-pub(crate) fn control(key: &str, label: &str, t: Colors) -> El {
-    row()
-        .key(key.to_owned())
-        .label(label.to_owned())
-        .role("button")
-        .focusable(true)
-        .press_on_return()
-        .focus_ring(1.0, 0.0, t.accent)
-        .cursor(Cursor::Pointer)
-        .w_full()
-        .center_y()
-        .gap(10.0)
-        .px(10.0)
-        .py(10.0)
-        .radius(radius::SM)
-        .hover_fill(t.hover)
-        .press_fill(t.press)
-}
-
-fn choice(key: &str, label: &str, selected: bool, t: Colors) -> El {
-    let button = control(key, label, t)
-        .a11y_selected(selected)
-        .child(text(label.to_owned()).font(t.body()).color(t.text).shrink().truncate());
-    if selected { button.fill(t.accent.alpha(0.18)) } else { button }
-}
-
-fn toggle_row(key: &str, label: &str, detail: &str, on: bool, t: Colors) -> El {
-    let switch =
-        row().w(36.0).h(20.0).center_y().radius(10.0).fill(if on { t.accent } else { t.control_off }).child(
-            el().w(14.0).h(14.0).radius(7.0).ml(if on { 19.0 } else { 3.0 }).fill(if on {
-                t.on_accent
-            } else {
-                t.text_secondary
-            }),
-        );
-    let copy = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(4.0)
-        .child(text(label.to_owned()).font(t.body()).color(t.text).w_full().wrap())
-        .child(text(detail.to_owned()).font(t.label()).color(t.text_secondary).w_full().wrap());
-    control(key, label, t).role("switch").checked(on).child(copy).child(switch)
-}
-
 fn advanced(s: &AppState, t: Colors) -> El {
-    let previews = toggle_row(
+    let previews = switch_row(
         "link-previews",
         "Link previews",
         "Show a card under messages with links. Your homeserver fetches the page, not this app.",
@@ -93,15 +49,15 @@ fn advanced(s: &AppState, t: Colors) -> El {
         t,
     )
     .on_press(AppState::toggle_link_previews);
-    let encrypted = toggle_row(
+    let encrypted = switch_row(
         "link-previews-encrypted",
-        "Also in encrypted rooms",
-        "Asking for a preview tells your homeserver which link was shared.",
+        "Preview links in encrypted rooms",
+        "Off keeps links private. On shows cards, but your homeserver sees each link it previews.",
         s.links.in_encrypted,
         t,
     )
     .on_press(AppState::toggle_encrypted_previews);
-    let debug = toggle_row(
+    let debug = switch_row(
         "debug-inspector",
         "Debug inspector",
         "Show performance stats and click any message to see its raw event.",
@@ -126,7 +82,8 @@ fn verification(s: &AppState, t: Colors) -> Option<El> {
     let actions = || row().w_full().center_y().flex_wrap().gap(8.0);
     let detail = |message: String| text(message).w_full().wrap_anywhere().font(t.body()).color(t.text);
     let cancel = |key, label| {
-        pill_btn(key, label, false, t).on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification))
+        button(key, label, Look::Default, t)
+            .on_press(|s: &mut AppState| s.dispatch(Action::CancelVerification))
     };
     Some(match &s.snap.verify {
         VerifyState::Verified => return None,
@@ -147,13 +104,12 @@ fn verification(s: &AppState, t: Colors) -> Option<El> {
                         .secure()
                         .grow(1.0)
                         .min_w(0.0)
-                        .fill(t.card)
                         .on_edit(|s: &mut AppState| &mut s.recovery_key)
                         .on_submit(|s: &mut AppState, _| s.unlock()),
                     )
-                    .child(pill_btn("unlock-key", "Unlock", true, t).on_press(AppState::unlock)),
+                    .child(button("unlock-key", "Unlock", Look::Primary, t).on_press(AppState::unlock)),
             )
-            .child(actions().child(pill_btn("start-sas", "Verify with emojis", false, t).on_press(
+            .child(actions().child(button("start-sas", "Verify with emojis", Look::Default, t).on_press(
                 |s: &mut AppState| {
                     s.recovery_key.replace_text("");
                     s.dispatch(Action::StartEmojiVerify);
@@ -164,7 +120,7 @@ fn verification(s: &AppState, t: Colors) -> Option<El> {
             .child(detail(format!("{sender} wants to verify from another device.")))
             .child(
                 actions().child(cancel("decline-verify", "Decline")).child(
-                    pill_btn("accept-verify", "Verify", true, t)
+                    button("accept-verify", "Verify", Look::Primary, t)
                         .on_press(|s: &mut AppState| s.dispatch(Action::AcceptVerification)),
                 ),
             ),
@@ -190,11 +146,11 @@ fn verification(s: &AppState, t: Colors) -> Option<El> {
             .child(
                 actions()
                     .child(
-                        pill_btn("mismatch-sas", "They don’t match", false, t)
+                        button("mismatch-sas", "They don’t match", Look::Default, t)
                             .on_press(|s: &mut AppState| s.dispatch(Action::MismatchEmojis)),
                     )
                     .child(
-                        pill_btn("confirm-sas", "They match", true, t)
+                        button("confirm-sas", "They match", Look::Primary, t)
                             .on_press(|s: &mut AppState| s.dispatch(Action::ConfirmEmojis)),
                     ),
             ),
@@ -256,7 +212,7 @@ fn account(s: &AppState, t: Colors) -> El {
                 .w_full()
                 .gap(4.0)
                 .child(
-                    toggle_row(
+                    switch_row(
                         "typing-notices",
                         "Send typing notices",
                         "Let people in a room see when you're typing.",
@@ -266,7 +222,7 @@ fn account(s: &AppState, t: Colors) -> El {
                     .on_press(AppState::toggle_typing_notices),
                 )
                 .child(
-                    toggle_row(
+                    switch_row(
                         "read-receipts",
                         "Send read receipts",
                         "Show others when you reach their messages. When off, only your own unread counts update.",
@@ -279,12 +235,7 @@ fn account(s: &AppState, t: Colors) -> El {
         .child(hairline(t.separator))
         .child(
             row().child(
-                control("sign-out", "Sign out", t)
-                    .w(90.0)
-                    .center()
-                    .fill(t.danger.alpha(0.12))
-                    .child(text("Sign out").font(t.body()).color(t.danger))
-                    .on_press(|s: &mut AppState| s.dispatch(Action::SignOut)),
+                button("sign-out", "Sign out", Look::Danger, t).on_press(|s: &mut AppState| s.dispatch(Action::SignOut)),
             ),
         )
 }
@@ -305,8 +256,9 @@ pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
         (Section::Appearance, "settings-appearance", "Appearance"),
         (Section::Advanced, "settings-advanced", "Advanced"),
     ] {
-        let mut button =
-            choice(key, label, current == section, t).on_press(move |s: &mut AppState| match section {
+        let mut button = row_btn(key, label, current == section, t)
+            .child(text(label).font(t.body()).color(t.text).shrink().truncate())
+            .on_press(move |s: &mut AppState| match section {
                 Section::Appearance => s.open_appearance(t.prefer_dark),
                 _ => s.settings = Some(section),
             });
@@ -328,7 +280,7 @@ pub fn overlay(s: &AppState, t: Colors) -> Option<El> {
         .px(22.0)
         .child(text(title).font(t.title()).color(t.text))
         .child(spacer())
-        .child(pill_btn("settings-close", "Close", false, t).on_press(AppState::close_settings));
+        .child(button("settings-close", "Close", Look::Ghost, t).on_press(AppState::close_settings));
     let body = col().h_full().grow(1.0).min_w(0.0).child(header).child(hairline(t.separator)).child(
         col()
             .key(format!("settings-{title}-scroll"))

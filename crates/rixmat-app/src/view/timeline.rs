@@ -1,7 +1,8 @@
 use super::composer::{composer, composer_input};
+use super::controls::{Look, button};
 use super::feed::feed;
 use super::room_header::room_header;
-use super::widgets::{error_bar, pill_btn, verification_notice};
+use super::widgets::{error_bar, verification_notice};
 use crate::attachments::Draft;
 use crate::avatar::{self, Shape};
 use crate::gif_picker::Composer;
@@ -206,7 +207,7 @@ pub(super) fn timeline_pane(s: &AppState, lines: usize, t: Colors) -> El {
             })
             .chain_on_input_key(|s: &mut AppState, ev: &KeyEvent, tx: &mut Tx| s.escape(ev, tx))
             .on_submit(|s: &mut AppState, _| s.send_main());
-    let send = pill_btn("send-main", "Send", true, t).on_press(|s: &mut AppState| s.send_main());
+    let send = button("send-main", "Send", Look::Primary, t).on_press(|s: &mut AppState| s.send_main());
     let composer = composer(s, Draft::Room, input, lines, send, t);
     let surface = s.snap.active_room.as_deref().map(reply_edit::room_surface).unwrap_or_default();
 

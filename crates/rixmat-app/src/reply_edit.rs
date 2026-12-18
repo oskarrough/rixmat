@@ -9,10 +9,11 @@ use crate::shortcodes::Body;
 use crate::state::AppState;
 use crate::theme::Colors;
 use crate::view::composer::composer_input;
-use crate::view::widgets::pill_btn;
+use crate::view::controls::{Look, button, icon_btn};
 use rixmat_sdk::{Action, Message, MessageKind, ReplyTo, excerpt};
 use rune::tok::radius;
 use rune::{Cursor, El, Icon, Key, KeyEvent, TextEdit, Tx, auto_grow, col, el, icon, row, spacer, text};
+use rune_kit::glyphs;
 
 pub static REPLY: Icon = Icon {
     name: "reply",
@@ -261,18 +262,8 @@ pub fn strip(s: &AppState, surface: &str, key: &str, t: Colors) -> Option<El> {
                     .truncate(),
             )
             .child(
-                el().key(format!("{key}-reply-cancel"))
-                    .role("button")
-                    .label("Cancel reply")
+                icon_btn(&format!("{key}-reply-cancel"), &glyphs::CLOSE, None, "Cancel reply", false, t)
                     .help("Cancel reply (Esc)")
-                    .focusable(true)
-                    .press_on_return()
-                    .cursor(Cursor::Pointer)
-                    .size(20.0, 20.0)
-                    .center()
-                    .radius(radius::SM)
-                    .hover_fill(t.hover)
-                    .child(text("×").font(t.body()).color(t.text_secondary))
                     .on_press(move |s: &mut AppState| s.cancel_reply(&target)),
             ),
     )
@@ -374,11 +365,11 @@ fn editor(edit: &TextEdit, t: Colors) -> El {
                 .child(text("Esc to cancel · Enter to save").font(t.label()).color(t.text_secondary))
                 .child(spacer())
                 .child(
-                    pill_btn("edit-cancel", "Cancel", false, t)
+                    button("edit-cancel", "Cancel", Look::Default, t)
                         .on_press(|s: &mut AppState, tx: &mut Tx| s.cancel_edit(tx)),
                 )
                 .child(
-                    pill_btn("edit-save", "Save", true, t)
+                    button("edit-save", "Save", Look::Primary, t)
                         .on_press(|s: &mut AppState, tx: &mut Tx| s.save_edit(tx)),
                 ),
         )
@@ -395,23 +386,11 @@ fn delete_prompt(id: &str, t: Colors) -> El {
         })
         .child(text("Delete this message for everyone?").font(t.label()).color(t.text).shrink().truncate())
         .child(
-            pill_btn(&format!("delete-cancel-{id}"), "Cancel", false, t)
+            button(&format!("delete-cancel-{id}"), "Cancel", Look::Default, t)
                 .on_press(|s: &mut AppState| s.respond.deleting = None),
         )
         .child(
-            el().key(format!("delete-confirm-{id}"))
-                .role("button")
-                .label("Delete")
-                .focusable(true)
-                .press_on_return()
-                .cursor(Cursor::Pointer)
-                .h(26.0)
-                .px(10.0)
-                .center()
-                .radius(radius::SM)
-                .fill(t.danger.alpha(0.16))
-                .hover_fill(t.danger.alpha(0.28))
-                .child(text("Delete").font(t.label()).color(t.danger))
+            button(&format!("delete-confirm-{id}"), "Delete", Look::Danger, t)
                 .on_press(|s: &mut AppState| s.confirm_delete()),
         )
 }

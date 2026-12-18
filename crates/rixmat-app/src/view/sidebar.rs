@@ -1,4 +1,4 @@
-use super::widgets::{GAP, button, input, pill_btn, primary_row, segment, segmented, switch};
+use super::controls::{GAP, Look, button, field, icon_btn, labelled_switch, primary_row, segment, segmented};
 use super::{RAIL_W, SIDEBAR_W, members};
 use crate::avatar::{self, Shape};
 use crate::room_prefs;
@@ -7,6 +7,7 @@ use crate::{menus, theme::Colors, theme::contrast};
 use rixmat_sdk::{Action, Room};
 use rune::tok::radius;
 use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, edge, el, hairline, row, spacer, text};
+use rune_kit::glyphs;
 use std::rc::Rc;
 
 const INSTANT_GROWTH: GrowthSpec = GrowthSpec { spring: rune::GROWTH, edge: edge::NO_MASK };
@@ -136,21 +137,26 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
                         .child(text("Rooms").font(t.label()).color(t.text_secondary))
                         .child(spacer())
                         .child(
-                            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
-                                .h(22.0)
-                                .px(8.0)
-                                .help(if s.creating {
-                                    "Close"
+                            icon_btn(
+                                "new-toggle",
+                                if s.creating { &glyphs::CLOSE } else { &glyphs::PLUS },
+                                None,
+                                if s.creating { "Close" } else { "New" },
+                                s.creating,
+                                t,
+                            )
+                            .help(if s.creating {
+                                "Close"
+                            } else {
+                                "Join or start a room, space or direct message"
+                            })
+                            .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                if s.creating {
+                                    s.close_new();
                                 } else {
-                                    "Join or start a room, space or direct message"
-                                })
-                                .on_press(|s: &mut AppState, tx: &mut Tx| {
-                                    if s.creating {
-                                        s.close_new();
-                                    } else {
-                                        s.open_new(s.new_kind, tx);
-                                    }
-                                }),
+                                    s.open_new(s.new_kind, tx);
+                                }
+                            }),
                         );
                     if *header_top { h.pt(10.0) } else { h }
                 }
@@ -208,12 +214,12 @@ fn invite_card(inv: &rixmat_sdk::Invite, t: Colors) -> El {
             row()
                 .gap(6.0)
                 .child(
-                    pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t).on_press(
+                    button(&format!("accept-{}", inv.room_id), "Join", Look::Primary, t).on_press(
                         move |s: &mut AppState| s.dispatch(Action::AcceptInvite(accept_id.clone())),
                     ),
                 )
                 .child(
-                    pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t).on_press(
+                    button(&format!("decline-{}", inv.room_id), "Skip", Look::Default, t).on_press(
                         move |s: &mut AppState| s.dispatch(Action::DeclineInvite(decline_id.clone())),
                     ),
                 ),
@@ -343,7 +349,7 @@ fn create_form(s: &AppState, t: Colors) -> El {
     .w_full();
     let close = |s: &mut AppState, _: &mut Tx| s.close_new();
     let name = |placeholder: &str, space: bool| {
-        input(&s.new_name, "new-name-input", "Name", placeholder, t)
+        field(&s.new_name, "new-name-input", "Name", placeholder.into(), t)
             .w_full()
             .on_edit(|s: &mut AppState| &mut s.new_name)
             .on_submit(move |s: &mut AppState, _| s.create(space))
@@ -357,21 +363,25 @@ fn create_form(s: &AppState, t: Colors) -> El {
                 .w_full()
                 .center_y()
                 .child(
-                    switch("new-encrypted", "Encrypted", s.new_encrypted, t)
+                    labelled_switch("new-encrypted", "Encrypted", s.new_encrypted, t)
                         .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
                 )
                 .child(spacer())
-                .child(button("create-room", "Create", true, t).on_press(|s: &mut AppState| s.create(false))),
+                .child(
+                    button("create-room", "Create", Look::Primary, t)
+                        .on_press(|s: &mut AppState| s.create(false)),
+                ),
         ],
         NewKind::Space => vec![
             name("Space name", true),
             primary_row(
-                button("create-space", "Create", true, t).on_press(|s: &mut AppState| s.create(true)),
+                button("create-space", "Create", Look::Primary, t)
+                    .on_press(|s: &mut AppState| s.create(true)),
             ),
         ],
         NewKind::Message => {
             let mut out = vec![
-                input(&s.dm_id, "dm-input", "Matrix ID", "@user:server", t)
+                field(&s.dm_id, "dm-input", "Matrix ID", "@user:server".into(), t)
                     .w_full()
                     .on_edit(|s: &mut AppState| &mut s.dm_id)
                     .on_submit(|s: &mut AppState, _| s.start_dm(s.dm_id.text.clone()))
@@ -379,7 +389,7 @@ fn create_form(s: &AppState, t: Colors) -> El {
             ];
             out.extend(suggestions(s, t));
             out.push(primary_row(
-                button("start-dm", "Start", true, t)
+                button("start-dm", "Start", Look::Primary, t)
                     .on_press(|s: &mut AppState| s.start_dm(s.dm_id.text.clone())),
             ));
             out

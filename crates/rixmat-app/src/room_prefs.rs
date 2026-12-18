@@ -3,7 +3,7 @@
 
 use crate::state::AppState;
 use crate::theme::Colors;
-use crate::view::widgets::{icon_btn, segment, segmented};
+use crate::view::controls::{icon_btn, segment, segmented};
 use rixmat_sdk::{Action, NotificationMode, Room};
 use rune::{El, Icon, PopupItem, PopupMenu, Tx, icon, row, spacer, text};
 use rune_kit::glyphs;

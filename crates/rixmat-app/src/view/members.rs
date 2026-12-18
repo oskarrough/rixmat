@@ -1,4 +1,5 @@
-use super::widgets::{error_bar, field, icon_btn, pill_btn};
+use super::controls::{Look, button, field, icon_btn, search_field};
+use super::widgets::error_bar;
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::theme::Colors;
@@ -53,7 +54,7 @@ impl AppState {
 pub(super) fn pane(s: &AppState, beside: bool, t: Colors) -> El {
     let mut pane = col().key("members-pane").h_full().min_h(0.0).fill(t.card);
     pane = if beside { pane.w(super::THREAD_W) } else { pane.grow(1.0).shrink().children(error_bar(s, t)) };
-    let close = pill_btn("members-close", if beside { "Close" } else { "← Back" }, false, t)
+    let close = button("members-close", if beside { "Close" } else { "← Back" }, Look::Ghost, t)
         .on_press(AppState::close_members);
     let label = text("Room details").font(t.title()).color(t.text);
     let mut top = row().w_full().h(46.0).px(14.0).center_y().gap(8.0);
@@ -82,14 +83,18 @@ pub(super) fn pane(s: &AppState, beside: bool, t: Colors) -> El {
         .child(hairline(t.card_border).my(6.0))
         .child(members)
         .child(
-            field(&s.members.filter, "member-filter", "Filter members", "Filter by name or ID".into(), t)
-                .w_full()
-                .on_edit(|s: &mut AppState| &mut s.members.filter),
+            search_field(
+                field(&s.members.filter, "member-filter", "Filter members", "Filter by name or ID".into(), t)
+                    .on_edit(|s: &mut AppState| &mut s.members.filter),
+                t,
+            )
+            .w_full(),
         );
     let leave = if s.members.leaving {
         leave_confirm(&room.id, "panel", t)
     } else {
-        pill_btn("leave-room", "Leave room", false, t).on_press(|s: &mut AppState| s.members.leaving = true)
+        button("leave-room", "Leave room", Look::Danger, t)
+            .on_press(|s: &mut AppState| s.members.leaving = true)
     };
     pane.child(
         col()
@@ -110,7 +115,6 @@ fn invite(s: &AppState, t: Colors) -> El {
             .w(200.0)
             .min_w(120.0)
             .shrink()
-            .h(28.0)
             .on_edit(|s: &mut AppState| &mut s.invite)
             .on_submit(|s: &mut AppState, _| s.invite())
             .on_escape(|s: &mut AppState, tx: &mut Tx| {
@@ -123,7 +127,7 @@ fn invite(s: &AppState, t: Colors) -> El {
                 }
             })
     } else {
-        pill_btn("invite-open", "Invite", false, t).help("Invite someone to this room").on_press(
+        button("invite-open", "Invite", Look::Default, t).help("Invite someone to this room").on_press(
             |s: &mut AppState, tx: &mut Tx| {
                 s.inviting = true;
                 tx.focus("invite-input", false);
@@ -179,11 +183,13 @@ pub(super) fn leave_confirm(room: &str, source: &str, t: Colors) -> El {
         .gap(6.0)
         .center_y()
         .child(text("Leave?").font(t.label()).color(t.danger))
-        .child(pill_btn(&format!("{source}-leave-yes"), "Yes", false, t).on_press(move |s: &mut AppState| {
-            cancel(s);
-            s.dispatch(Action::LeaveRoom(room.clone()));
-        }))
-        .child(pill_btn(&format!("{source}-leave-cancel"), "Cancel", false, t).on_press(cancel))
+        .child(button(&format!("{source}-leave-yes"), "Yes", Look::Danger, t).on_press(
+            move |s: &mut AppState| {
+                cancel(s);
+                s.dispatch(Action::LeaveRoom(room.clone()));
+            },
+        ))
+        .child(button(&format!("{source}-leave-cancel"), "Cancel", Look::Default, t).on_press(cancel))
 }
 
 pub(super) fn matches(m: &Member, query: &str) -> bool {
