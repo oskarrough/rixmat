@@ -87,6 +87,11 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("links", |s| links_scene(s, false)),
     ("links-paper", |s| links_scene(s, true)),
+    ("media", |s| s.open_room("r-design".into())),
+    ("media-paper", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.open_room("r-design".into());
+    }),
     ("files", files),
     ("files-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();

@@ -39,6 +39,7 @@ pub(crate) struct AppState {
     pub(crate) gifs: GifPicker,
     pub(crate) mentions: mentions::Completer,
     pub(crate) files: Files,
+    pub(crate) playback: Option<crate::playback::Playback>,
     pub(crate) profile: Option<crate::profile::Card>,
     pub(crate) emoji: Option<reactions::Picker>,
     /// Waiting replies, the message being edited and the delete prompt.
@@ -106,6 +107,7 @@ impl AppState {
             gifs: GifPicker::default(),
             mentions: mentions::Completer::default(),
             files: Files::default(),
+            playback: None,
             profile: None,
             emoji: None,
             respond: reply_edit::Respond::default(),
@@ -315,6 +317,7 @@ impl AppState {
         }
         self.viewers.retain(|_, v| v.message(&self.snap).is_some());
         self.finish_saves();
+        self.refresh_playback();
         let notes = self.notifier.diff(&self.snap, self.focused);
         if self.handle.is_some() {
             notify::post(notes);
@@ -348,6 +351,7 @@ impl AppState {
         self.gifs = GifPicker::default();
         self.mentions = mentions::Completer::default();
         self.files.clear();
+        self.playback = None;
         self.profile = None;
         self.emoji = None;
         self.forget_responses();

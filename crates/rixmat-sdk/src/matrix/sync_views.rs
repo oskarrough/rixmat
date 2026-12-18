@@ -9,8 +9,8 @@ mod pins;
 
 use super::media::MediaStore;
 use crate::{
-    Action, Invite, Message, MessageKind, NotificationMode, Person, Reaction, ReplyTo, Room, Snapshot, Space,
-    excerpt, mentions,
+    Action, Clip, Invite, Message, MessageKind, NotificationMode, Person, Reaction, ReplyTo, Room, Snapshot,
+    Space, excerpt, mentions,
 };
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
@@ -31,7 +31,6 @@ use matrix_sdk::{
         events::{
             InitialStateEvent, Mentions,
             room::{
-                MediaSource,
                 encryption::RoomEncryptionEventContent,
                 message::{
                     EmoteMessageEventContent, MessageFormat, MessageType, RoomMessageEventContent,
@@ -1266,15 +1265,37 @@ fn event_id(event: &EventTimelineItem) -> Option<String> {
 }
 
 fn message_kind(msgtype: &MessageType, media: &MediaStore) -> MessageKind {
-    let file = |source: &MediaSource, filename: &str, size: Option<UInt>| MessageKind::File {
-        mxc_url: media.note(source),
-        filename: filename.to_owned(),
-        size: size.map(u64::from),
-    };
     match msgtype {
-        MessageType::File(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
-        MessageType::Audio(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
-        MessageType::Video(f) => file(&f.source, f.filename(), f.info.as_ref().and_then(|i| i.size)),
+        MessageType::File(f) => MessageKind::File {
+            mxc_url: media.note(&f.source),
+            filename: f.filename().to_owned(),
+            size: f.info.as_ref().and_then(|i| i.size).map(u64::from),
+        },
+        MessageType::Audio(f) => {
+            let info = f.info.as_deref();
+            MessageKind::Audio(Clip {
+                mxc_url: media.note(&f.source),
+                filename: f.filename().to_owned(),
+                size: info.and_then(|i| i.size).map(u64::from),
+                mime: info.and_then(|i| i.mimetype.clone()),
+                duration: info.and_then(|i| i.duration).or_else(|| f.audio.as_ref().map(|a| a.duration)),
+            })
+        }
+        MessageType::Video(f) => {
+            let info = f.info.as_deref();
+            let clip = Clip {
+                mxc_url: media.note(&f.source),
+                filename: f.filename().to_owned(),
+                size: info.and_then(|i| i.size).map(u64::from),
+                mime: info.and_then(|i| i.mimetype.clone()),
+                duration: info.and_then(|i| i.duration),
+            };
+            let thumbnail = info
+                .and_then(|i| i.thumbnail_source.as_ref())
+                .map(|source| media.note(source))
+                .filter(|url| url != &clip.mxc_url);
+            MessageKind::Video { clip, thumbnail }
+        }
         MessageType::Text(_) => MessageKind::Text,
         MessageType::Emote(_) => MessageKind::Emote,
         MessageType::Notice(_) => MessageKind::Notice,
@@ -1391,6 +1412,27 @@ async fn preview(room: &matrix_sdk::Room) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clips_keep_voice_duration_and_video_poster() {
+        let (media, _) = MediaStore::new();
+        let audio = serde_json::from_value(serde_json::json!({
+            "msgtype": "m.audio", "body": "Voice", "url": "mxc://example.org/a",
+            "org.matrix.msc3245.voice": {},
+            "org.matrix.msc1767.audio": {"duration":3200,"waveform":[]}
+        }))
+        .unwrap();
+        let MessageKind::Audio(clip) = message_kind(&audio, &media) else { panic!() };
+        assert_eq!(clip.duration.unwrap().as_millis(), 3200);
+        let video = serde_json::from_value(serde_json::json!({
+            "msgtype": "m.video", "body": "Watch", "url": "mxc://example.org/v",
+            "info": {"duration":4300,"thumbnail_url":"mxc://example.org/thumb"}
+        }))
+        .unwrap();
+        let MessageKind::Video { clip, thumbnail } = message_kind(&video, &media) else { panic!() };
+        assert_eq!(thumbnail.as_deref(), Some("mxc://example.org/thumb"));
+        assert_eq!(clip.duration.unwrap().as_millis(), 4300);
+    }
 
     #[test]
     fn badges() {

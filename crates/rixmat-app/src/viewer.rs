@@ -29,7 +29,9 @@ impl AppState {
 
 impl Viewer {
     pub fn message<'a>(&self, snap: &'a Snapshot) -> Option<&'a Message> {
-        snap.messages.iter().find(|m| m.id == self.id && matches!(m.kind, MessageKind::Image { .. }))
+        snap.messages.iter().find(|m| {
+            m.id == self.id && matches!(m.kind, MessageKind::Image { .. } | MessageKind::Video { .. })
+        })
     }
 
     fn step(&mut self, snap: &Snapshot, by: isize) {
@@ -38,7 +40,10 @@ impl Viewer {
         let mut images: Vec<_> = snap
             .messages
             .iter()
-            .filter(|m| m.room_id == current.room_id && matches!(m.kind, MessageKind::Image { .. }))
+            .filter(|m| {
+                m.room_id == current.room_id
+                    && matches!(m.kind, MessageKind::Image { .. } | MessageKind::Video { .. })
+            })
             .collect();
         images.sort_by_key(|m| m.timestamp_ms);
         if let Some(i) = images.iter().position(|m| m.id == self.id)
@@ -71,6 +76,7 @@ fn key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn source<'a>(s: &'a AppState, id: &str) -> Option<(&'a str, &'a str)> {
     match &s.snap.messages.iter().find(|m| m.id == id)?.kind {
         MessageKind::Image { mxc_url, filename, .. } => Some((mxc_url, filename)),
+        MessageKind::Video { clip, .. } => Some((&clip.mxc_url, &clip.filename)),
         _ => None,
     }
 }
@@ -127,29 +133,33 @@ fn stage(zoom: &ImageZoom, pane: [f32; 2], (iw, ih): (f32, f32), picture: El) ->
 pub fn overlay(s: &AppState, cx: &Cx<AppState>, t: Colors) -> Option<El> {
     let v = s.viewers.get(cx.window_key().unwrap_or("main"))?;
     let m = v.message(&s.snap)?;
-    let MessageKind::Image { mxc_url, filename, width, height, .. } = &m.kind else { return None };
+    let (mxc_url, filename) = source(s, &m.id)?;
     let (w, h) = cx.window_size();
     let bar_h = 26.0 + 2.0 * t.room_py();
     let pane = [w, (h - bar_h).max(1.0)];
-    let image = s.images.get(s.backend.as_ref(), mxc_url);
-    let body = match image {
-        Ok(Some(image)) if image.error().is_none() => {
-            let natural = media::dimensions(Some(&image), (*width, *height)).unwrap_or((pane[0], pane[1]));
-            let picture = el()
-                .key("viewer-image")
-                .role("img")
-                .label(m.body.clone())
-                .pixels_fit(image.pixels(), SurfaceFit::Fit);
-            stage(&v.zoom, pane, natural, picture)
-        }
-        other => {
-            let status = match other {
-                Ok(None) => "Loading image…".into(),
-                Ok(Some(_)) => "Cannot decode image".into(),
-                Err(e) => e,
-            };
-            el().center().on_press(close).child(text(status).font(t.body()).color(t.text).fill(t.card))
-        }
+    let body = match &m.kind {
+        MessageKind::Video { clip, thumbnail } => crate::playback::stage(s, m, clip, thumbnail.as_deref(), t),
+        MessageKind::Image { width, height, .. } => match s.images.get(s.backend.as_ref(), mxc_url) {
+            Ok(Some(image)) if image.error().is_none() => {
+                let natural =
+                    media::dimensions(Some(&image), (*width, *height)).unwrap_or((pane[0], pane[1]));
+                let picture = el()
+                    .key("viewer-image")
+                    .role("img")
+                    .label(m.body.clone())
+                    .pixels_fit(image.pixels(), SurfaceFit::Fit);
+                stage(&v.zoom, pane, natural, picture)
+            }
+            other => {
+                let status = match other {
+                    Ok(None) => "Loading image…".into(),
+                    Ok(Some(_)) => "Cannot decode image".into(),
+                    Err(e) => e,
+                };
+                el().center().on_press(close).child(text(status).font(t.body()).color(t.text).fill(t.card))
+            }
+        },
+        _ => return None,
     };
     let save_id = m.id.clone();
     let copy_id = m.id.clone();
@@ -166,10 +176,10 @@ pub fn overlay(s: &AppState, cx: &Cx<AppState>, t: Colors) -> Option<El> {
             pill_btn("viewer-save", "Save", false, t)
                 .on_press(move |s: &mut AppState, tx: &mut Tx| save(s, &save_id, tx)),
         )
-        .child(
+        .children(matches!(m.kind, MessageKind::Image { .. }).then(|| {
             pill_btn("viewer-copy", "Copy image", false, t)
-                .on_press(move |s: &mut AppState, tx: &mut Tx| copy(s, &copy_id, tx)),
-        )
+                .on_press(move |s: &mut AppState, tx: &mut Tx| copy(s, &copy_id, tx))
+        }))
         .child(pill_btn("viewer-close", "Close", false, t).on_press(close));
     Some(
         col()

@@ -75,6 +75,7 @@ pub fn body(s: &AppState, m: &Message, t: Colors) -> El {
         MessageKind::File { mxc_url, filename, size } => {
             crate::attachments::file_row(s, m, mxc_url, filename, *size, t)
         }
+        MessageKind::Video { clip, .. } | MessageKind::Audio(clip) => crate::playback::card(s, m, clip, t),
         MessageKind::Emote => emote(m, t),
         _ => markdown(&m.body, &s.snap.user_id, t),
     }

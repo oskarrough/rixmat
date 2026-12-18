@@ -251,7 +251,7 @@ fn file_label(name: &str, size: &str, t: Colors) -> El {
         .child(text(size.to_owned()).font(t.label()).color(t.text_secondary))
 }
 
-fn size_label(n: u64) -> String {
+pub(crate) fn size_label(n: u64) -> String {
     match n {
         ..1000 => format!("{n} B"),
         1000..1_000_000 => format!("{:.1} KB", n as f64 / 1000.0),

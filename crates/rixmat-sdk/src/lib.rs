@@ -113,6 +113,15 @@ pub struct Person {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clip {
+    pub mxc_url: String,
+    pub filename: String,
+    pub mime: Option<String>,
+    pub duration: Option<std::time::Duration>,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum MessageKind {
     #[default]
     Text,
@@ -127,6 +136,11 @@ pub enum MessageKind {
         mxc_url: String,
         filename: String,
         size: Option<u64>,
+    },
+    Audio(Clip),
+    Video {
+        clip: Clip,
+        thumbnail: Option<String>,
     },
     Notice,
     /// An `m.emote`, as `/me` sends: the body is what the sender does.
@@ -490,6 +504,8 @@ pub trait Backend {
 
 /// The GIF fake image messages show, so headless renders have a real image.
 pub const FAKE_GIF: &[u8] = include_bytes!("../assets/ship-it.gif");
+const SUNSET: &[u8] = include_bytes!("../assets/sunset.webm");
+const CHIME: &[u8] = include_bytes!("../assets/chime.ogg");
 const FAKE_AVATAR_OSKAR: &[u8] = include_bytes!("../assets/avatar-oskar.png");
 const FAKE_AVATAR_MAYA: &[u8] = include_bytes!("../assets/avatar-maya.png");
 const FAKE_AVATAR_DESIGN: &[u8] = include_bytes!("../assets/avatar-design.png");
@@ -529,7 +545,7 @@ impl FakeBackend {
             active_space: None,
             rooms: vec![
                 Room { id: "r-general".into(), space_ids: vec!["s-arbe".into()], name: "#general".into(), avatar_url: None, unread: 0, encrypted: true, is_dm: false, mentions: 0, preview: None, notification_mode: NotificationMode::Mentions, favourite: false, low_priority: false },
-                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 1, encrypted: true, is_dm: false, mentions: 1, preview: None, notification_mode: NotificationMode::Mentions, favourite: true, low_priority: false },
+                Room { id: "r-design".into(), space_ids: vec!["s-arbe".into()], name: "#design".into(), avatar_url: Some("mxc://fake/avatar-design".into()), unread: 3, encrypted: true, is_dm: false, mentions: 1, preview: None, notification_mode: NotificationMode::Mentions, favourite: true, low_priority: false },
                 Room { id: "r-maya".into(), space_ids: vec!["s-home".into()], name: "Maya".into(), avatar_url: Some("mxc://fake/avatar-maya".into()), unread: 1, encrypted: true, is_dm: true, mentions: 0, preview: Some("see you at 6?".into()), notification_mode: NotificationMode::All, favourite: false, low_priority: false },
                 Room { id: "r-notes".into(), space_ids: vec!["s-home".into()], name: "#scratch".into(), avatar_url: None, unread: 2, encrypted: false, is_dm: false, mentions: 0, preview: None, notification_mode: NotificationMode::Muted, favourite: false, low_priority: false },
             ],
@@ -616,6 +632,22 @@ impl FakeBackend {
                     ..fake_msg("d1", "@maya:matrix.org", "Maya", fake_at(0, 11, 5), "[@Oskar](https://matrix.to/#/@oskar:matrix.org) the new icons are in Figma.")
                 },
                 Message {
+                    room_id: "r-design".into(),
+                    kind: MessageKind::Video { clip: Clip {
+                        mxc_url: "mxc://fake/sunset".into(), filename: "Sunset.webm".into(), mime: Some("video/webm".into()),
+                        size: Some(SUNSET.len() as u64), duration: Some(std::time::Duration::from_secs(6)),
+                    }, thumbnail: Some("mxc://fake/poster".into()) },
+                    ..fake_msg("d2", "@maya:matrix.org", "Maya", fake_at(0, 11, 6), "Sunset.webm")
+                },
+                Message {
+                    room_id: "r-design".into(),
+                    kind: MessageKind::Audio(Clip {
+                        mxc_url: "mxc://fake/chime".into(), filename: "Chime.ogg".into(), mime: Some("audio/ogg".into()),
+                        size: Some(CHIME.len() as u64), duration: Some(std::time::Duration::from_secs(4)),
+                    }),
+                    ..fake_msg("d3", "@maya:matrix.org", "Maya", fake_at(0, 11, 7), "Chime.ogg")
+                },
+                Message {
                     highlighted: true,
                     ..fake_msg("m8", "@alex:matrix.org", "Alex Rivera", fake_at(0, 10, 31), "Trying it on Windows now, [@Oskar](https://matrix.to/#/@oskar:matrix.org) is the installer signed?")
                 },
@@ -635,6 +667,9 @@ impl FakeBackend {
             last_error: None,
         };
         let media = HashMap::from([
+            ("mxc://fake/sunset".to_owned(), Arc::from(SUNSET)),
+            ("mxc://fake/poster".to_owned(), Arc::from(include_bytes!("../assets/sunset.jpg").as_slice())),
+            ("mxc://fake/chime".to_owned(), Arc::from(CHIME)),
             ("mxc://fake/ship-it".to_owned(), Arc::from(FAKE_GIF)),
             ("mxc://fake/avatar-oskar".to_owned(), Arc::from(FAKE_AVATAR_OSKAR)),
             ("mxc://fake/avatar-maya".to_owned(), Arc::from(FAKE_AVATAR_MAYA)),
@@ -904,6 +939,15 @@ impl Backend for FakeBackend {
                         mime: Some(mime),
                         width,
                         height,
+                    }
+                } else if mime.starts_with("video/") || mime.starts_with("audio/") {
+                    let video = mime.starts_with("video/");
+                    let clip =
+                        Clip { mxc_url, filename: filename.clone(), mime: Some(mime), size, duration: None };
+                    if video {
+                        MessageKind::Video { clip, thumbnail: None }
+                    } else {
+                        MessageKind::Audio(clip)
                     }
                 } else {
                     MessageKind::File { mxc_url, filename: filename.clone(), size }

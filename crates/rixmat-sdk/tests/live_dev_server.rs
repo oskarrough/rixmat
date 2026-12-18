@@ -241,6 +241,8 @@ fn attachments_round_trip_in_plain_and_encrypted_rooms() {
         let root = find(&snap, "ready").unwrap().id.clone();
         for (filename, mime, bytes, body, thread_root) in [
             ("ship-it.gif", "image/gif", FAKE_GIF, "Look", None),
+            ("sunset.webm", "video/webm", include_bytes!("../assets/sunset.webm").as_slice(), "Watch", None),
+            ("chime.ogg", "audio/ogg", include_bytes!("../assets/chime.ogg").as_slice(), "Listen", None),
             ("data.bin", "application/octet-stream", b"\x00\xff\x01".as_slice(), "Here", Some(root.clone())),
         ] {
             if thread_root.is_some() {
@@ -269,7 +271,14 @@ fn attachments_round_trip_in_plain_and_encrypted_rooms() {
                     assert_eq!(name, filename);
                     mxc_url
                 }
-                MessageKind::File { mxc_url, filename: name, size } => {
+                MessageKind::Video { clip, .. } | MessageKind::Audio(clip) => {
+                    assert_eq!(matches!(msg.kind, MessageKind::Video { .. }), mime.starts_with("video/"));
+                    assert_eq!(clip.filename, filename);
+                    assert_eq!(clip.mime.as_deref(), Some(mime));
+                    assert_eq!(clip.size, Some(bytes.len() as u64));
+                    &clip.mxc_url
+                }
+                MessageKind::File { mxc_url, filename: name, size } if mime == "application/octet-stream" => {
                     assert_eq!(name, filename);
                     assert_eq!(*size, Some(bytes.len() as u64));
                     mxc_url

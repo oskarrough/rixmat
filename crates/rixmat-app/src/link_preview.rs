@@ -10,7 +10,7 @@ use rune::{Cursor, El, Icon, SurfaceFit, TextStyle, Tx, col, el, icon, row, text
 use rune_kit::glyphs;
 use std::collections::HashSet;
 
-static PLAY: Icon =
+pub(crate) static PLAY: Icon =
     Icon { name: "link-play", view: 20.0, body: r#"<path d="M7 4.5v11l9-5.5z" fill="currentColor"/>"# };
 
 pub(crate) struct Links {
