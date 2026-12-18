@@ -12,9 +12,24 @@ use matrix_sdk::{
 use std::collections::HashSet;
 use tokio::sync::broadcast::error::RecvError;
 
+const RECENT_SUBSCRIPTIONS: usize = 12;
+
 impl Views {
     // Sliding sync only includes m.room.pinned_events for subscribed rooms.
+    // Keep recently visited rooms subscribed so returning doesn't reset member sync.
     pub(super) async fn follow_rooms(&mut self, state: &Snapshot) {
+        if let Some(active) = &state.active_room {
+            self.recent_rooms.retain(|id| id != active);
+            self.recent_rooms.push_front(active.clone());
+            self.recent_rooms.truncate(RECENT_SUBSCRIPTIONS);
+        }
+        let sub_set: HashSet<String> =
+            self.recent_rooms.iter().chain(self.pinned.keys().map(|(id, _)| id)).cloned().collect();
+        if sub_set != self.subscribed_rooms {
+            let ids: Vec<_> = sub_set.iter().filter_map(|id| <&RoomId>::try_from(id.as_str()).ok()).collect();
+            self.room_list.set_room_subscriptions(&ids).await;
+            self.subscribed_rooms = sub_set;
+        }
         let open: HashSet<_> = state.active_room.iter().chain(self.pinned.keys().map(|(id, _)| id)).collect();
         self.details.retain(|id, _| open.contains(id));
         for id in &open {
@@ -24,8 +39,6 @@ impl Views {
                 self.details.insert((*id).clone(), feed);
             }
         }
-        let ids: Vec<_> = open.into_iter().filter_map(|id| <&RoomId>::try_from(id.as_str()).ok()).collect();
-        self.room_list.set_room_subscriptions(&ids).await;
     }
 
     pub(super) fn merge_details(&mut self, state: &mut Snapshot) {
@@ -55,10 +68,11 @@ impl Views {
         let room_id = id.to_owned();
         let task = tokio::spawn(async move {
             let mut reported = false;
+            let mut synced = room.are_members_synced();
             loop {
                 // Members of a room we haven't joined are forbidden (invites, left rooms).
                 if room.state() == RoomState::Joined {
-                    match details(&room).await {
+                    match details_no_sync(&room).await {
                         Ok(value) => {
                             tx.publish(value);
                         }
@@ -69,6 +83,22 @@ impl Views {
                             let _ = errors.send(Update::RoomFailed { room_id: room_id.clone(), message });
                         }
                         Err(_) => (),
+                    }
+                    if !synced {
+                        match room.sync_members().await {
+                            Ok(()) => {
+                                synced = true;
+                                if let Ok(value) = details_no_sync(&room).await {
+                                    tx.publish(value);
+                                }
+                            }
+                            Err(e) if !reported => {
+                                reported = true;
+                                let message = format!("Cannot load members: {e}");
+                                let _ = errors.send(Update::RoomFailed { room_id: room_id.clone(), message });
+                            }
+                            Err(_) => (),
+                        }
                     }
                 }
                 loop {
@@ -111,6 +141,7 @@ impl Views {
         if !matches!(room.state(), RoomState::Left | RoomState::Banned) {
             return;
         }
+        self.recent_rooms.retain(|r| r != id);
         let next = state.neighbour(id).filter(|id| rooms.iter().any(|r| &r.id == id));
         if let Some(next) = next {
             self.select_room(next, state).await;
@@ -124,8 +155,8 @@ impl Views {
     }
 }
 
-async fn details(room: &Room) -> matrix_sdk::Result<RoomDetails> {
-    let members = room.members(RoomMemberships::ACTIVE).await?;
+async fn details_no_sync(room: &Room) -> matrix_sdk::Result<RoomDetails> {
+    let members = room.members_no_sync(RoomMemberships::ACTIVE).await?;
     let me = members.iter().find(|m| m.user_id() == room.own_user_id());
     let mut roster: Vec<_> = members
         .iter()

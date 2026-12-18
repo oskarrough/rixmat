@@ -55,7 +55,12 @@ use matrix_sdk_ui::{
         TimelineReadReceiptTracking,
     },
 };
-use std::{collections::HashMap, pin::pin, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    pin::pin,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     sync::{Notify, broadcast::error::RecvError, mpsc, watch},
     task::JoinHandle,
@@ -149,6 +154,10 @@ pub(super) struct Views {
     settings: NotificationSettings,
     spaces: Feed<SpaceGraph>,
     room_list: Arc<RoomListService>,
+    /// Recently visited rooms kept subscribed in sliding sync so returning doesn't reset members.
+    recent_rooms: VecDeque<String>,
+    /// Last set of room IDs passed to `set_room_subscriptions`.
+    subscribed_rooms: std::collections::HashSet<String>,
     details: HashMap<String, Feed<crate::RoomDetails>>,
     previews: Option<Feed<Arc<[Message]>>>,
     pin_writes: Arc<tokio::sync::Mutex<()>>,
@@ -192,6 +201,8 @@ impl Views {
             changed,
             debug: watch::Sender::new(state.debug_inspector),
             room_list,
+            recent_rooms: VecDeque::new(),
+            subscribed_rooms: std::collections::HashSet::new(),
             details: HashMap::new(),
             previews: None,
             pin_writes: Arc::default(),
@@ -550,8 +561,9 @@ impl Views {
         self.thread = None;
         self.previews = None;
         state.details = Default::default();
-        self.follow_rooms(state).await;
         self.open_timeline(&room_id, state).await;
+        self.follow_rooms(state).await;
+        self.merge_details(state);
         rixmat_obs::record("room_switch", start.elapsed(), self.timeline.is_none());
     }
 
@@ -904,6 +916,7 @@ impl Views {
         }
         let (tx, latest) =
             Self::publisher(&self.changed, messages(&items, *debug.borrow_and_update(), &profiles));
+        let initial_len = items.len();
         let watch = tokio::spawn(async move {
             let mut stream = pin!(stream);
             let mut asked = std::collections::HashSet::new();
@@ -924,12 +937,15 @@ impl Views {
                 }
             }
         });
-        let backfill = tokio::spawn(async move {
-            if timeline.paginate_backwards(BACKFILL).await.is_err() {
-                tracing::error!(cat = "matrix", op = "history", msg = "cannot load history");
-            }
-        });
-        Feed { latest, _task: Task(vec![watch, backfill]) }
+        let mut tasks = vec![watch];
+        if initial_len < usize::from(BACKFILL) {
+            tasks.push(tokio::spawn(async move {
+                if timeline.paginate_backwards(BACKFILL).await.is_err() {
+                    tracing::error!(cat = "matrix", op = "history", msg = "cannot load history");
+                }
+            }));
+        }
+        Feed { latest, _task: Task(tasks) }
     }
 }
 
