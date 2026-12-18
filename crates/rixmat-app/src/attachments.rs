@@ -691,7 +691,9 @@ mod tests {
         rt.click("draft-input");
         press(&mut rt, Key::Command('v'), Mods::CMD);
         for i in 0..200 {
-            if rt.state.files.staged.values().flatten().all(|f| f.bytes.is_some()) {
+            let files = rt.state.files.staged.values().flatten();
+            let staged = !rt.state.files.staged.is_empty() && files.clone().all(|f| f.bytes.is_some());
+            if staged || !rt.state.draft.text.is_empty() {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
