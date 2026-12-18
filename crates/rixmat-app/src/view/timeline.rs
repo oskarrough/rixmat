@@ -51,7 +51,7 @@ pub(crate) fn message_row(
                 text(sender_name.to_owned())
                     .selectable(true)
                     .selection_color(t.accent.alpha(0.3))
-                    .font(t.label())
+                    .font(TextStyle { weight: 650.0, ..t.body() })
                     .color(t.text)
                     .shrink()
                     .truncate()
@@ -63,12 +63,16 @@ pub(crate) fn message_row(
             header.child(text(m.sender.clone()).font(t.label()).color(t.text_secondary).shrink().truncate());
     }
     header = header
-        .child(text(media::clock(m)).font(t.label()).color(t.text_secondary))
+        .child(
+            text(media::clock(m))
+                .font(TextStyle { size: t.label().size - 1.0, ..t.label() })
+                .color(t.text_secondary),
+        )
         .children((pinned && !grouped).then(|| super::pins::glyph(m, t)))
         .children(send_status(m, t));
     let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
     let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
-    let width = if t.compact() { 28.0 } else { 36.0 } * scale;
+    let width = if t.compact() { 22.0 } else { 28.0 } * scale;
     let (top, bottom) =
         (if grouped { t.message_py() / 2.0 } else { t.feed_gap() / 2.0 }, t.message_py() / 2.0);
     let line = t.body().line_px() + 2.0;
@@ -95,6 +99,7 @@ pub(crate) fn message_row(
         .pl(6.0 + width + if t.compact() { 8.0 } else { 10.0 })
         .pr(6.0)
         .radius(radius::SM)
+        .hover_fill(t.step(0.8))
         .hover_group()
         .child(gutter)
         .children((!grouped).then_some(header))
@@ -144,8 +149,8 @@ pub(crate) fn message_row(
     if !m.acknowledged() {
         return card;
     }
-    // A one-line message under a header is shorter than the bar; it rises into the row above.
-    let bar_top = if grouped { (top + line + bottom - reactions::BAR_H).min(2.0) } else { 2.0 };
+    // The bar straddles the row's top edge, as Slack's does, so it covers no text.
+    let bar_top = -reactions::BAR_H / 2.0 + 2.0;
     card = reactions::attach(card, s, m, in_thread, window, bar_top, t);
     if let Some(receipts) = super::presence::read_receipts(s, m, t) {
         card = card.child(receipts);
