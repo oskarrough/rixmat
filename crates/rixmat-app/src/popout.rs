@@ -253,6 +253,7 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         .children(draft.hint(s, t))
         .child(composer)
         .children(crate::mentions::popover(s, Some(key), t))
+        .children(crate::file_browser::popover(s, Some(key), t))
         .children(crate::profile::popover(s, Some(key), t))
         .children(crate::reactions::popover(s, Some(key), t))
         .children(crate::menus::overlay(s, Some(key), t));

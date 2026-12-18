@@ -7,7 +7,7 @@ use crate::view::controls::{Look, pressable};
 use rixmat_sdk::{Action, Media};
 use rune::tok::radius;
 use rune::{
-    ClipboardContent, ClipboardImage, Cursor, El, FileDialogOptions, Icon, Image, SurfaceFit, Tx, col, el,
+    ClipboardContent, ClipboardImage, Cursor, El, FileDialogError, FileDialogOptions, Icon, Image, SurfaceFit, Tx, col, el,
     icon, row, text,
 };
 use rune_kit::glyphs;
@@ -25,7 +25,10 @@ static CLIP: Icon = Icon {
 pub(crate) struct Files {
     staged: HashMap<String, Vec<Staged>>,
     hovering: Option<String>,
-    saves: Vec<(String, PathBuf)>,
+    saves: Vec<(String, SaveTo)>,
+    /// The built-in file list, open when the system has no file picker.
+    pub(crate) browser: Option<crate::file_browser::Browser>,
+    pub(crate) browser_path: rune::TextEdit,
     next_id: u64,
     pub(crate) session: u64,
 }
@@ -45,6 +48,9 @@ impl Files {
 
     pub fn forget(&mut self, key: &str) {
         self.staged.remove(key);
+        if self.browser.as_ref().is_some_and(|b| b.draft == key) {
+            self.browser = None;
+        }
         if self.hovering.as_deref() == Some(key) {
             self.hovering = None;
         }
@@ -99,7 +105,7 @@ impl Draft<'_> {
         }
     }
 
-    fn input(self) -> &'static str {
+    pub(crate) fn input(self) -> &'static str {
         match self {
             Self::Room => "draft-input",
             Self::Thread => "thread-input",
@@ -160,6 +166,8 @@ impl Draft<'_> {
     pub fn attach(self, s: &AppState, t: Colors) -> Option<El> {
         let key = self.key(s)?.to_owned();
         let input = self.input();
+        let row = self.row();
+        let window = matches!(self, Self::Popout(_)).then(|| key.clone());
         Some(
             button(format!("{}-attach", self.row()), "Attach files".into(), t)
                 .w(22.0)
@@ -179,6 +187,9 @@ impl Draft<'_> {
                                 tx.focus(input, false);
                             }
                             Ok(None) => (),
+                            Err(e) if portal_missing(&e) => {
+                                s.open_browser(key.clone(), row, input, window.clone(), tx);
+                            }
                             Err(e) => s.error = Some(format!("Cannot open file picker: {e}")),
                         }
                     });
@@ -441,6 +452,69 @@ impl AppState {
     }
 }
 
+/// Where a download goes: a path the person chose, or a fresh name in Downloads.
+enum SaveTo {
+    Chosen(PathBuf),
+    Downloads(String),
+}
+
+/// Rune reports a missing XDG portal only in its error text; there is no typed variant.
+pub(crate) fn portal_missing(e: &FileDialogError) -> bool {
+    e.0.contains("no XDG desktop portal")
+}
+
+/// The XDG Downloads folder, else `~/Downloads`, else home.
+fn downloads_dir() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let config = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    let xdg = std::fs::read_to_string(config.join("user-dirs.dirs")).ok().and_then(|dirs| {
+        dirs.lines().find_map(|line| {
+            let value = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=")?.trim().trim_matches('"');
+            let path = match value.strip_prefix("$HOME") {
+                Some(rest) => home.join(rest.trim_start_matches('/')),
+                None => PathBuf::from(value),
+            };
+            (path.is_absolute() && path != home).then_some(path)
+        })
+    });
+    xdg.into_iter().chain([home.join("Downloads")]).find(|d| d.is_dir()).or(Some(home))
+}
+
+/// Writes `bytes` as `name` in `dir`, or as "name (2)" and so on, never replacing a file.
+fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let name = Path::new(name);
+    let stem = name.file_stem().map_or_else(|| "file".into(), |s| s.to_string_lossy().into_owned());
+    let ext = name.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    for n in 1..1000 {
+        let path =
+            if n == 1 { dir.join(format!("{stem}{ext}")) } else { dir.join(format!("{stem} ({n}){ext}")) };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                return file.write_all(bytes).map(|()| path).map_err(|e| format!("Cannot save file: {e}"));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot save file in {}: {e}", dir.display())),
+        }
+    }
+    Err(format!("Cannot save file: too many copies of it in {}", dir.display()))
+}
+
+impl SaveTo {
+    /// Writes the file; a save to Downloads answers where it went.
+    fn write(self, bytes: &[u8]) -> Result<Option<PathBuf>, String> {
+        match self {
+            Self::Chosen(path) => {
+                std::fs::write(path, bytes).map(|()| None).map_err(|e| format!("Cannot save file: {e}"))
+            }
+            Self::Downloads(name) => {
+                let dir = downloads_dir().ok_or("Cannot save file: no home folder")?;
+                save_new(&dir, &name, bytes).map(Some)
+            }
+        }
+    }
+}
+
 fn safe_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().filter(|n| !n.is_empty() && *n != "." && *n != "..").unwrap_or("file")
 }
@@ -493,53 +567,59 @@ impl AppState {
     pub fn save_file(&self, url: &str, filename: &str, tx: &mut Tx) {
         let session = self.files.session;
         let url = url.to_owned();
-        let options = FileDialogOptions {
-            title: "Save file".into(),
-            file_name: Some(safe_name(filename).to_owned()),
-            ..Default::default()
-        };
+        let name = safe_name(filename).to_owned();
+        let options =
+            FileDialogOptions { title: "Save file".into(), file_name: Some(name.clone()), ..Default::default() };
         tx.save_file(options, move |s: &mut AppState, result, _| {
             if s.files.session != session {
                 return;
             }
             match result {
-                Ok(Some(path)) => {
-                    s.files.saves.push((url, path));
-                    s.finish_saves();
-                }
+                Ok(Some(path)) => s.save_to(url, SaveTo::Chosen(path)),
                 Ok(None) => (),
+                Err(e) if portal_missing(&e) => s.save_to(url, SaveTo::Downloads(name)),
                 Err(e) => s.error = Some(format!("Cannot open save dialog: {e}")),
             }
         });
     }
 
+    fn save_to(&mut self, url: String, to: SaveTo) {
+        self.files.saves.push((url, to));
+        self.finish_saves();
+    }
+
     pub fn finish_saves(&mut self) {
         let session = self.files.session;
-        self.files.saves.retain(|(url, path)| {
-            match self.backend.media(url) {
-                Media::Loading => return true,
+        let mut done = Vec::new();
+        for (url, to) in std::mem::take(&mut self.files.saves) {
+            match self.backend.media(&url) {
+                Media::Loading => self.files.saves.push((url, to)),
                 Media::Failed(e) => self.error = Some(e),
-                Media::Ready(bytes) => {
-                    let path = path.clone();
-                    let write =
-                        move || std::fs::write(path, bytes).map_err(|e| format!("Cannot save file: {e}"));
-                    if let Some(handle) = self.handle.clone() {
-                        std::thread::spawn(move || {
-                            if let Err(e) = write() {
-                                handle.update(move |s, _| {
-                                    if s.files.session == session {
-                                        s.error = Some(e)
-                                    }
-                                });
-                            }
-                        });
-                    } else if let Err(e) = write() {
-                        self.error = Some(e);
-                    }
-                }
+                Media::Ready(bytes) => done.push((to, bytes)),
             }
-            false
-        });
+        }
+        for (to, bytes) in done {
+            let Some(handle) = self.handle.clone() else {
+                self.saved(to.write(&bytes));
+                continue;
+            };
+            std::thread::spawn(move || {
+                let result = to.write(&bytes);
+                handle.update(move |s, _| {
+                    if s.files.session == session {
+                        s.saved(result);
+                    }
+                });
+            });
+        }
+    }
+
+    fn saved(&mut self, result: Result<Option<PathBuf>, String>) {
+        match result {
+            Ok(Some(path)) => self.notice = Some(format!("Saved to {}", path.display())),
+            Ok(None) => (),
+            Err(e) => self.error = Some(e),
+        }
     }
 }
 
@@ -618,6 +698,20 @@ mod tests {
         rt.resolve_file_dialog(Some(saved.clone())).unwrap();
         rt.frame(0.4);
         assert_eq!(std::fs::read(saved).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn saving_to_downloads_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cat.jpg"), b"old").unwrap();
+        let second = save_new(dir.path(), "cat.jpg", b"new").unwrap();
+        let third = save_new(dir.path(), "cat.jpg", b"newer").unwrap();
+        assert_eq!(second, dir.path().join("cat (2).jpg"));
+        assert_eq!(third, dir.path().join("cat (3).jpg"));
+        assert_eq!(std::fs::read(dir.path().join("cat.jpg")).unwrap(), b"old");
+        let mut s = AppState::default();
+        s.saved(Ok(Some(second)));
+        assert!(s.error.is_none() && s.notice.as_deref().is_some_and(|n| n.ends_with("cat (2).jpg")));
     }
 
     #[test]

@@ -113,6 +113,7 @@ pub(crate) fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .on_key_preview(on_key)
         .child(main)
         .children(gif_picker::popover(s, t))
+        .children(crate::file_browser::popover(s, None, t))
         .children(mentions::popover(s, None, t))
         .children(crate::profile::popover(s, None, t))
         .children(reactions::popover(s, None, t))

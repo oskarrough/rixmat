@@ -6,8 +6,9 @@ use crate::theme::Colors;
 use rixmat_sdk::VerifyState;
 use rune::{El, row, text};
 
+/// The newest failure, or else a quiet notice such as where a file was saved.
 pub(crate) fn error_bar(s: &AppState, t: Colors) -> Option<El> {
-    let message = s.error()?;
+    let Some(message) = s.error() else { return notice_bar(s, t) };
     Some(
         row()
             .key("error-bar")
@@ -21,6 +22,32 @@ pub(crate) fn error_bar(s: &AppState, t: Colors) -> Option<El> {
             .child(
                 button("dismiss-error", "Dismiss", Look::Default, t)
                     .on_press(|s: &mut AppState| s.dismiss_error()),
+            ),
+    )
+}
+
+fn notice_bar(s: &AppState, t: Colors) -> Option<El> {
+    let message = s.notice.as_ref()?;
+    Some(
+        row()
+            .key("notice-bar")
+            .w_full()
+            .px(16.0)
+            .py(4.0)
+            .gap(10.0)
+            .center_y()
+            .child(
+                text(message.clone())
+                    .font(t.label())
+                    .color(t.text_secondary)
+                    .grow(1.0)
+                    .shrink()
+                    .wrap()
+                    .selectable(true),
+            )
+            .child(
+                button("dismiss-notice", "Dismiss", Look::Ghost, t)
+                    .on_press(|s: &mut AppState| s.notice = None),
             ),
     )
 }

@@ -106,8 +106,8 @@ pub(crate) fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         return false;
     }
     match player.state() {
-        PlayerState::Failed(_) => {
-            s.error = Some("Cannot play this format. Save the file to open it in another player.".into());
+        PlayerState::Failed(e) => {
+            s.error = Some(failure(e).into());
             s.playback = None;
         }
         PlayerState::Playing | PlayerState::Loading => {
@@ -118,6 +118,17 @@ pub(crate) fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
         _ => p.next_tick = 0.0,
     }
     true
+}
+
+/// Rune's player fails with text only; a missing GStreamer library or decoder names itself there.
+fn failure(error: &str) -> &'static str {
+    let e = error.to_ascii_lowercase();
+    let missing = ["missing gstreamer codec plugin", "is not installed", "is unavailable", "missing a plug-in", "no decoder"];
+    if missing.iter().any(|m| e.contains(m)) {
+        "This computer is missing the codecs to play this file. Save still works."
+    } else {
+        "Cannot play this file. Save it to open it in another player."
+    }
 }
 
 fn timestamp(seconds: f64) -> String {

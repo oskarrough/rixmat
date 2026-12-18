@@ -53,6 +53,8 @@ pub(crate) struct AppState {
     pub(crate) menu: Option<(Option<String>, rune::PopupMenuRequest)>,
     /// A failure on this side of the backend, such as a GIF search.
     pub(crate) error: Option<String>,
+    /// A quiet line that isn't a failure, such as where a file was saved.
+    pub(crate) notice: Option<String>,
     /// Lets background work reach the UI; `None` with fake data.
     pub(crate) handle: Option<AppHandle<AppState>>,
     pub(crate) palette: palette::Palette,
@@ -134,6 +136,7 @@ impl AppState {
             respond: reply_edit::Respond::default(),
             menu: None,
             error: None,
+            notice: None,
             handle: None,
             palette: palette::Palette::default(),
             settings: None,
@@ -401,6 +404,7 @@ impl AppState {
         self.forget_responses();
         self.menu = None;
         self.error = None;
+        self.notice = None;
         self.images.clear();
         self.viewers.clear();
         self.links.hidden.clear();
