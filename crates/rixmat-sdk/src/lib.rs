@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 #![recursion_limit = "256"]
 
+pub mod directory;
 pub mod gif;
 mod matrix;
 pub mod mentions;
 mod preview;
 mod rooms;
+pub use directory::{Directory, DirectoryQuery, PublicRoom, RoomAddress};
 pub use matrix::MatrixBackend;
 pub use preview::{LinkPreview, Preview};
 pub use rooms::{Member, Role, RoomDetails};
@@ -313,6 +315,8 @@ pub enum Action {
     },
     AcceptInvite(String),
     DeclineInvite(String),
+    /// Joins a room by alias or ID and opens it.
+    JoinRoom(RoomAddress),
     SendMessage {
         room_id: String,
         body: String,
@@ -454,6 +458,7 @@ impl std::fmt::Debug for Action {
             Self::PinMessage { .. } => "PinMessage",
             Self::AcceptInvite { .. } => "AcceptInvite",
             Self::DeclineInvite { .. } => "DeclineInvite",
+            Self::JoinRoom(_) => "JoinRoom",
             Self::SendMessage { .. } => "SendMessage",
             Self::SendEmote { .. } => "SendEmote",
             Self::SendAttachment { .. } => "SendAttachment",
@@ -499,6 +504,10 @@ pub trait Backend {
     /// What the homeserver says about a web link; the first ask starts the fetch, like `media`.
     fn link_preview(&self, _url: &str) -> Preview {
         Preview::Unavailable
+    }
+    /// A server's public rooms; the first ask (or one for more pages) starts the fetch.
+    fn public_rooms(&self, _query: &DirectoryQuery) -> Directory {
+        Directory::default()
     }
 }
 
@@ -741,6 +750,42 @@ impl FakeBackend {
     }
 
     /// Opens `room_id`, marking it read; its unread messages keep a "New" line until it is left.
+    /// Joins a room from the canned directory, or explains why not as a server would.
+    fn join(&mut self, room: &str) {
+        let mut all = directory::fake_rooms("").unwrap_or_default();
+        all.extend(directory::fake_rooms("gnome.org").unwrap_or_default());
+        let found = all.into_iter().find(|r| r.id == room || r.alias.as_deref() == Some(room));
+        let Some(found) = found else {
+            if self.state.rooms.iter().any(|r| r.id == room) {
+                return self.open_room(Some(room.to_owned()));
+            }
+            self.state.last_error = Some(format!("No room found at {room}"));
+            return;
+        };
+        if found.id == "!inner:matrix.org" {
+            self.state.last_error = Some(format!("Can't join {room}: it only takes knocks"));
+            return;
+        }
+        if !self.state.rooms.iter().any(|r| r.id == found.id) {
+            self.state.rooms.push(Room {
+                id: found.id.clone(),
+                space_ids: Vec::new(),
+                name: found.name,
+                avatar_url: found.avatar_url,
+                unread: 0,
+                encrypted: false,
+                is_dm: false,
+                mentions: 0,
+                preview: None,
+                notification_mode: NotificationMode::Mentions,
+                favourite: false,
+                low_priority: false,
+            });
+        }
+        self.state.active_space = None;
+        self.open_room(Some(found.id));
+    }
+
     fn open_room(&mut self, room_id: Option<String>) {
         let unread = room_id
             .as_ref()
@@ -823,6 +868,29 @@ impl Backend for FakeBackend {
         self.previews.get(url).cloned().map_or(Preview::Unavailable, Preview::Ready)
     }
 
+    fn public_rooms(&self, query: &DirectoryQuery) -> Directory {
+        let Some(rooms) = directory::fake_rooms(&query.server) else {
+            return Directory {
+                error: Some(format!("Cannot reach {}", query.server.trim())),
+                ..Default::default()
+            };
+        };
+        let filter = query.filter.trim().to_lowercase();
+        let found: Vec<PublicRoom> = rooms
+            .into_iter()
+            .filter(|r| {
+                let alias = r.alias.as_deref().unwrap_or_default();
+                [r.name.as_str(), alias, r.topic.as_str()].iter().any(|s| s.to_lowercase().contains(&filter))
+            })
+            .collect();
+        let shown = query.pages.max(1) * directory::FAKE_PAGE;
+        Directory {
+            more: found.len() > shown,
+            rooms: found.into_iter().take(shown).collect(),
+            ..Default::default()
+        }
+    }
+
     fn dispatch(&mut self, action: Action) {
         match action {
             Action::SignIn { .. } | Action::SignInPassword { .. } => *self = Self::new(),
@@ -885,6 +953,7 @@ impl Backend for FakeBackend {
             Action::DeclineInvite(room_id) => {
                 self.state.invites.retain(|i| i.room_id != room_id);
             }
+            Action::JoinRoom(address) => self.join(&address.room),
             Action::SendMessage { room_id, body, thread_root } => {
                 let trimmed = body.trim();
                 if trimmed.is_empty() {

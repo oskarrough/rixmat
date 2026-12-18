@@ -80,7 +80,7 @@ impl AppState {
 /// Runs at the start of every frame: stops typing once the draft has been idle, and marks the
 /// room in view read when the window is focused and the newest message is on screen.
 pub(crate) fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    let mut changed = crate::join::poll(s, clock, tx);
     if let Some(room) = s.presence.typing_room.clone() {
         if clock >= s.presence.typing_until {
             s.backend.dispatch(Action::SetTyping { room_id: room, typing: false });

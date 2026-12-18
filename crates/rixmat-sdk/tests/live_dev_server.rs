@@ -6,12 +6,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use rixmat_sdk::{
-    Action, AuthState, Backend, FAKE_GIF, MatrixBackend, Media, Message, MessageKind, Preview, Snapshot,
+    Action, AuthState, Backend, DirectoryQuery, FAKE_GIF, MatrixBackend, Media, Message, MessageKind,
+    Preview, RoomAddress, Snapshot,
 };
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
+
+/// The dev server, or another one's port in `RIXMAT_TUWUNEL_PORT`, as `scripts/dev-server.sh` takes.
+fn server() -> String {
+    format!("http://127.0.0.1:{}", std::env::var("RIXMAT_TUWUNEL_PORT").unwrap_or_else(|_| "6167".into()))
+}
 
 fn wait(backend: &MatrixBackend, rx: &mpsc::Receiver<()>, want: impl Fn(&AuthState) -> bool) -> AuthState {
     loop {
@@ -37,7 +43,7 @@ fn password_sign_in_restore_and_out() {
     let (mut backend, rx) = start();
     wait(&backend, &rx, |a| matches!(a, AuthState::SignedOut));
     backend.dispatch(Action::SignInPassword {
-        homeserver: "http://127.0.0.1:6167".into(),
+        homeserver: server(),
         username: "alice".into(),
         password: "secret123".into(),
     });
@@ -78,7 +84,7 @@ impl User {
         let mut user = Self { backend, rx, _dir: dir };
         user.until(&format!("{name} signed out"), |s| s.auth == AuthState::SignedOut);
         user.backend.dispatch(Action::SignInPassword {
-            homeserver: "http://127.0.0.1:6167".into(),
+            homeserver: server(),
             username: name.into(),
             password: "secret123".into(),
         });
@@ -705,8 +711,7 @@ fn an_invite_never_loads_members() {
     let mut alice = User::sign_in("alice");
     // A world-readable room is one the SDK would ask the members of while only invited.
     let room = runtime.block_on(async {
-        let bob =
-            matrix_sdk::Client::builder().homeserver_url("http://127.0.0.1:6167").build().await.unwrap();
+        let bob = matrix_sdk::Client::builder().homeserver_url(server()).build().await.unwrap();
         bob.matrix_auth().login_username("bob", "secret123").send().await.unwrap();
         let mut request = Request::new();
         request.invite = vec![user_id!("@alice:localhost").to_owned()];
@@ -726,5 +731,59 @@ fn an_invite_never_loads_members() {
     assert_eq!(alice.backend.snapshot().last_error, None);
     alice.act(Action::DeclineInvite(room.clone()));
     alice.until("declined", |s| !s.invites.iter().any(|i| i.room_id == room));
+    alice.sign_out();
+}
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn find_a_public_room_in_the_directory_and_join_it_by_alias() {
+    let name = format!("lobby{}", std::process::id());
+    let alias = format!("#{name}:localhost");
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        use matrix_sdk::ruma::api::client::room::{
+            Visibility, create_room::v3::Request, create_room::v3::RoomPreset,
+        };
+        let bob = matrix_sdk::Client::builder().homeserver_url(server()).build().await.unwrap();
+        bob.matrix_auth().login_username("bob", "secret123").send().await.unwrap();
+        let mut request = Request::new();
+        request.name = Some(format!("Lobby {name}"));
+        request.room_alias_name = Some(name.clone());
+        request.preset = Some(RoomPreset::PublicChat);
+        request.visibility = Visibility::Public;
+        bob.create_room(request).await.unwrap();
+        bob.logout().await.unwrap();
+    });
+
+    let mut alice = User::sign_in("alice");
+    let query = DirectoryQuery { server: String::new(), filter: name.clone(), pages: 1 };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let found = loop {
+        let directory = alice.backend.public_rooms(&query);
+        assert_eq!(directory.error, None);
+        if let Some(room) = directory.rooms.into_iter().find(|r| r.alias.as_deref() == Some(alias.as_str())) {
+            break room;
+        }
+        assert!(Instant::now() < deadline, "{alias} never showed in the directory");
+        let _ = alice.rx.recv_timeout(Duration::from_millis(500));
+    };
+    assert_eq!(found.name, format!("Lobby {name}"));
+    assert_eq!(found.members, 1);
+
+    alice.act(Action::JoinRoom(RoomAddress::parse(&alias).unwrap()));
+    alice.until("joined and open", |s| s.active_room.as_ref() == Some(&found.id));
+    alice.act(Action::JoinRoom(RoomAddress::parse("#nowhere:localhost").unwrap()));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(error) = alice.backend.snapshot().last_error {
+            assert_eq!(error, "No room found at #nowhere:localhost");
+            break;
+        }
+        assert!(Instant::now() < deadline, "no error for a missing alias");
+        let _ = alice.rx.recv_timeout(Duration::from_millis(500));
+    }
+    alice.act(Action::DismissError);
+    while alice.backend.snapshot().last_error.is_some() {
+        let _ = alice.rx.recv_timeout(Duration::from_millis(500));
+    }
     alice.sign_out();
 }

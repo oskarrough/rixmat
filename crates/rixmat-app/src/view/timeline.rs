@@ -271,7 +271,7 @@ mod tests {
     fn create_invite_react_and_inspect() {
         let mut rt = rt();
         rt.click("new-toggle");
-        rt.frame(1.0 / 60.0);
+        rt.click("new-room");
         rt.state.new_name.replace_text("#ops");
         rt.click("new-encrypted");
         rt.click("create-room");

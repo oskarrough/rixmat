@@ -5,7 +5,7 @@ use rixmat_sdk::VerifyState;
 use rune::tok::radius;
 use rune::{Align, Cursor, El, Icon, TextEdit, el, icon, row, text, text_input};
 
-fn button(base: El, key: &str, label: &str, active: bool, t: Colors) -> El {
+fn button_base(base: El, key: &str, label: &str, active: bool, t: Colors) -> El {
     base.key(key.to_owned())
         .role("button")
         .label(label.to_owned())
@@ -24,7 +24,7 @@ fn ink(active: bool, t: Colors) -> rune::Color {
 }
 
 pub(crate) fn pill_btn(key: &str, label: &str, active: bool, t: Colors) -> El {
-    button(el(), key, label, active, t)
+    button_base(el(), key, label, active, t)
         .px(10.0)
         .center()
         .child(text(label.to_owned()).font(t.label()).color(ink(active, t)))
@@ -40,7 +40,7 @@ pub(crate) fn icon_btn(
     t: Colors,
 ) -> El {
     let name = count.map_or_else(|| label.to_owned(), |n| format!("{label} {n}"));
-    button(row(), key, &name, active, t)
+    button_base(row(), key, &name, active, t)
         .px(7.0)
         .gap(4.0)
         .center_y()
@@ -73,6 +73,60 @@ pub(crate) fn field(edit: &TextEdit, key: &str, label: &str, placeholder: String
         .fill(t.bg)
         .border(1.0, t.card_border)
         .focus_border(t.accent)
+}
+
+/// The height every form field and button shares, and the one gap between form rows.
+pub(crate) const CONTROL_H: f32 = 30.0;
+pub(crate) const GAP: f32 = 8.0;
+
+/// A form button at `CONTROL_H`; `primary` is the accent fill a form's one main action gets.
+pub(crate) fn button(key: &str, label: &str, primary: bool, t: Colors) -> El {
+    if !primary {
+        return pill_btn(key, label, false, t).h(CONTROL_H).px(12.0);
+    }
+    button_base(el(), key, label, false, t)
+        .h(CONTROL_H)
+        .px(12.0)
+        .center()
+        .fill(t.accent)
+        .hover_fill(t.accent.alpha(0.85))
+        .press_fill(t.accent.alpha(0.7))
+        .child(text(label.to_owned()).font(t.label()).color(t.on_accent))
+}
+
+/// A form's main action, at the right edge of its own row.
+pub(crate) fn primary_row(action: El) -> El {
+    row().w_full().child(rune::spacer()).child(action)
+}
+
+/// A single-line form field at `CONTROL_H`.
+pub(crate) fn input(edit: &TextEdit, key: &str, label: &str, placeholder: &str, t: Colors) -> El {
+    field(edit, key, label, placeholder.to_owned(), t).h(CONTROL_H).min_w(0.0)
+}
+
+/// A labelled on/off switch, the whole row pressable.
+pub(crate) fn switch(key: &str, label: &str, on: bool, t: Colors) -> El {
+    let track =
+        row().w(30.0).h(18.0).center_y().radius(9.0).fill(if on { t.accent } else { t.control_off }).child(
+            el().w(12.0).h(12.0).radius(6.0).ml(if on { 15.0 } else { 3.0 }).fill(if on {
+                t.on_accent
+            } else {
+                t.text_secondary
+            }),
+        );
+    row()
+        .key(key.to_owned())
+        .role("switch")
+        .label(label.to_owned())
+        .checked(on)
+        .focusable(true)
+        .press_on_return()
+        .cursor(Cursor::Pointer)
+        .h(CONTROL_H)
+        .gap(GAP)
+        .center_y()
+        .child(track)
+        .child(text(label.to_owned()).font(t.label()).color(t.text))
 }
 
 pub(crate) fn error_bar(s: &AppState, t: Colors) -> Option<El> {

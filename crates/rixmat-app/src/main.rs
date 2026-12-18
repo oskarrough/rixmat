@@ -5,6 +5,7 @@ mod attachments;
 mod avatar;
 mod fake_gif;
 mod gif_picker;
+mod join;
 mod keys;
 mod link_preview;
 mod media;

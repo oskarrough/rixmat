@@ -1,4 +1,4 @@
-use super::widgets::{field, pill_btn};
+use super::widgets::{GAP, button, input, pill_btn, primary_row, segment, segmented, switch};
 use super::{RAIL_W, SIDEBAR_W, members};
 use crate::avatar::{self, Shape};
 use crate::room_prefs;
@@ -6,7 +6,7 @@ use crate::state::AppState;
 use crate::{menus, theme::Colors, theme::contrast};
 use rixmat_sdk::{Action, Room};
 use rune::tok::radius;
-use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, edge, el, row, spacer, text};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, Tx, col, edge, el, hairline, row, spacer, text};
 use std::rc::Rc;
 
 const INSTANT_GROWTH: GrowthSpec = GrowthSpec { spring: rune::GROWTH, edge: edge::NO_MASK };
@@ -139,8 +139,18 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
                             pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
                                 .h(22.0)
                                 .px(8.0)
-                                .help(if s.creating { "Cancel" } else { "New room, space or direct message" })
-                                .on_press(|s: &mut AppState| s.creating = !s.creating),
+                                .help(if s.creating {
+                                    "Close"
+                                } else {
+                                    "Join or start a room, space or direct message"
+                                })
+                                .on_press(|s: &mut AppState, tx: &mut Tx| {
+                                    if s.creating {
+                                        s.close_new();
+                                    } else {
+                                        s.open_new(s.new_kind, tx);
+                                    }
+                                }),
                         );
                     if *header_top { h.pt(10.0) } else { h }
                 }
@@ -282,53 +292,107 @@ fn room_row(s: &AppState, room: &Room, t: Colors) -> El {
     r
 }
 
+/// What the "+" form is for; each choice shows only its own fields.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NewKind {
+    #[default]
+    Join,
+    Room,
+    Space,
+    Message,
+}
+
+impl NewKind {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Join => "join-input",
+            Self::Room | Self::Space => "new-name-input",
+            Self::Message => "dm-input",
+        }
+    }
+}
+
+impl AppState {
+    pub(crate) fn open_new(&mut self, kind: NewKind, tx: &mut Tx) {
+        self.creating = true;
+        self.new_kind = kind;
+        tx.focus(kind.field(), false);
+    }
+
+    pub(crate) fn close_new(&mut self) {
+        self.creating = false;
+        self.close_join();
+    }
+}
+
 fn create_form(s: &AppState, t: Colors) -> El {
-    col()
-        .key("create-form")
-        .w_full()
-        .gap(6.0)
-        .pb(6.0)
-        .child(
-            field(&s.new_name, "new-name-input", "Name", "Name".into(), t)
-                .w_full()
-                .on_edit(|s: &mut AppState| &mut s.new_name)
-                .on_submit(|s: &mut AppState, _| s.create(false)),
-        )
-        .child(
+    let kinds = [
+        (NewKind::Join, "new-join", "Join"),
+        (NewKind::Room, "new-room", "Room"),
+        (NewKind::Space, "new-space", "Space"),
+        (NewKind::Message, "new-dm", "DM"),
+    ];
+    let choose = segmented(
+        kinds.map(|(kind, key, label)| {
+            segment(key, label, s.new_kind == kind, t)
+                .grow(1.0)
+                .on_press(move |s: &mut AppState, tx: &mut Tx| s.open_new(kind, tx))
+        }),
+        t,
+    )
+    .w_full();
+    let close = |s: &mut AppState, _: &mut Tx| s.close_new();
+    let name = |placeholder: &str, space: bool| {
+        input(&s.new_name, "new-name-input", "Name", placeholder, t)
+            .w_full()
+            .on_edit(|s: &mut AppState| &mut s.new_name)
+            .on_submit(move |s: &mut AppState, _| s.create(space))
+            .on_escape(close)
+    };
+    let body: Vec<El> = match s.new_kind {
+        NewKind::Join => crate::join::form(s, t),
+        NewKind::Room => vec![
+            name("Room name", false),
             row()
                 .w_full()
-                .gap(4.0)
-                .flex_wrap()
+                .center_y()
                 .child(
-                    pill_btn("new-encrypted", "Encrypted", s.new_encrypted, t)
+                    switch("new-encrypted", "Encrypted", s.new_encrypted, t)
                         .on_press(|s: &mut AppState| s.new_encrypted = !s.new_encrypted),
                 )
                 .child(spacer())
-                .child(
-                    pill_btn("create-space", "Space", false, t).on_press(|s: &mut AppState| s.create(true)),
-                )
-                .child(pill_btn("create-room", "Room", true, t).on_press(|s: &mut AppState| s.create(false))),
-        )
-        .child(text("Direct message").font(t.label()).color(t.text_secondary).pt(6.0))
-        .child(
-            row()
-                .w_full()
-                .gap(4.0)
-                .center_y()
-                .child(
-                    field(&s.dm_id, "dm-input", "Matrix ID", "@user:server".into(), t)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .shrink()
-                        .on_edit(|s: &mut AppState| &mut s.dm_id)
-                        .on_submit(|s: &mut AppState, _| s.start_dm(s.dm_id.text.clone())),
-                )
-                .child(
-                    pill_btn("start-dm", "Start", true, t)
-                        .on_press(|s: &mut AppState| s.start_dm(s.dm_id.text.clone())),
-                ),
-        )
-        .children(suggestions(s, t))
+                .child(button("create-room", "Create", true, t).on_press(|s: &mut AppState| s.create(false))),
+        ],
+        NewKind::Space => vec![
+            name("Space name", true),
+            primary_row(
+                button("create-space", "Create", true, t).on_press(|s: &mut AppState| s.create(true)),
+            ),
+        ],
+        NewKind::Message => {
+            let mut out = vec![
+                input(&s.dm_id, "dm-input", "Matrix ID", "@user:server", t)
+                    .w_full()
+                    .on_edit(|s: &mut AppState| &mut s.dm_id)
+                    .on_submit(|s: &mut AppState, _| s.start_dm(s.dm_id.text.clone()))
+                    .on_escape(close),
+            ];
+            out.extend(suggestions(s, t));
+            out.push(primary_row(
+                button("start-dm", "Start", true, t)
+                    .on_press(|s: &mut AppState| s.start_dm(s.dm_id.text.clone())),
+            ));
+            out
+        }
+    };
+    col()
+        .key("create-form")
+        .w_full()
+        .gap(GAP)
+        .pb(GAP)
+        .child(choose)
+        .children(body)
+        .child(hairline(t.card_border).mt(GAP / 2.0))
 }
 
 fn suggestions(s: &AppState, t: Colors) -> Vec<El> {
@@ -438,7 +502,7 @@ mod tests {
         let mut rt = app_rt();
         rt.click("space-s-arbe");
         rt.click("new-toggle");
-        rt.click("dm-input");
+        rt.click("new-dm");
         type_text(&mut rt, "alex");
         rt.click("dm-@alex:matrix.org");
         let room = rt.state.snap.active_room_info().unwrap();
@@ -447,12 +511,12 @@ mod tests {
         let id = room.id.clone();
         rt.click("room-r-general");
         rt.click("new-toggle");
-        rt.click("dm-input");
+        rt.click("new-dm");
         type_text(&mut rt, "@alex:matrix.org");
         press(&mut rt, Key::Enter, Mods::NONE);
         assert_eq!(rt.state.snap.active_room.as_ref(), Some(&id));
         rt.click("new-toggle");
-        rt.click("dm-input");
+        rt.click("new-dm");
         type_text(&mut rt, "not an ID");
         rt.click("start-dm");
         assert!(rt.state.snap.last_error.is_some());

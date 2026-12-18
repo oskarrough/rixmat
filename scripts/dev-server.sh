@@ -6,11 +6,12 @@
 #   scripts/dev-server.sh stop     stop it
 #   scripts/dev-server.sh reset    stop it and delete all its data
 #   scripts/dev-server.sh logs     follow its output
+# RIXMAT_TUWUNEL_NAME and RIXMAT_TUWUNEL_PORT run a second one beside it; the live tests read the port.
 set -euo pipefail
 
-NAME=rixmat-tuwunel
+NAME=${RIXMAT_TUWUNEL_NAME:-rixmat-tuwunel}
 IMAGE=ghcr.io/matrix-construct/tuwunel:latest
-PORT=6167
+PORT=${RIXMAT_TUWUNEL_PORT:-6167}
 URL="http://127.0.0.1:$PORT"
 DATA="${RIXMAT_TUWUNEL_DATA:-$(cd "$(dirname "$0")/.." && pwd)/.dev-tuwunel}"
 TOKEN=rixmat-dev

@@ -20,7 +20,7 @@ use matrix_sdk::{
     notification_settings::{IsEncrypted, IsOneToOne, NotificationSettings, RoomNotificationMode},
     room::edit::EditedContent,
     ruma::{
-        EventId, OwnedEventId, OwnedServerName, OwnedUserId, RoomId, UInt, UserId,
+        EventId, OwnedEventId, OwnedServerName, OwnedUserId, RoomId, RoomOrAliasId, ServerName, UInt, UserId,
         api::client::{
             receipt::create_receipt::v3::ReceiptType,
             room::{
@@ -28,6 +28,7 @@ use matrix_sdk::{
                 create_room::v3::{CreationContent, Request as CreateRoomRequest, RoomPreset},
             },
         },
+        api::error::{ErrorBody, ErrorKind},
         events::{
             InitialStateEvent, Mentions,
             room::{
@@ -325,6 +326,11 @@ impl Views {
                 let room = client.get_room(&RoomId::parse(&room_id)?).context("Unknown room")?;
                 room.join().await?;
                 let _ = tx.send(Update::Select(room_id));
+                Ok(())
+            }),
+            Action::JoinRoom(address) => self.spawn(async move |client, tx| {
+                let room_id = join(&client, &address).await?;
+                let _ = tx.send(Update::Direct(room_id));
                 Ok(())
             }),
             Action::DeclineInvite(room_id) | Action::LeaveRoom(room_id) => {
@@ -1471,6 +1477,27 @@ async fn preview(room: &matrix_sdk::Room) -> Option<String> {
     };
     let body = content.as_message()?.body();
     Some(body.chars().take(140).collect())
+}
+
+/// Joins by alias or ID, turning the server's refusal into one plain line.
+async fn join(client: &Client, address: &crate::RoomAddress) -> Result<String> {
+    let room = &address.room;
+    let id = RoomOrAliasId::parse(room).context("Enter a room address like #room:server")?;
+    let via: Vec<_> = address.via.iter().filter_map(|s| ServerName::parse(s).ok()).collect();
+    let error = match client.join_room_by_id_or_alias(&id, &via).await {
+        Ok(joined) => return Ok(joined.room_id().to_string()),
+        Err(e) => e,
+    };
+    let said = error.as_client_api_error().and_then(|e| match &e.body {
+        ErrorBody::Standard(body) => Some(body.message.trim_end_matches('.').to_owned()),
+        _ => None,
+    });
+    anyhow::bail!(match (error.client_api_error_kind(), said) {
+        (Some(ErrorKind::NotFound), _) => format!("No room found at {room}"),
+        (Some(ErrorKind::Forbidden), Some(said)) => format!("Can't join {room}: {said}"),
+        (Some(ErrorKind::Forbidden), None) => format!("Can't join {room} without an invite"),
+        _ => format!("Can't join {room}: {error}"),
+    })
 }
 
 #[cfg(test)]

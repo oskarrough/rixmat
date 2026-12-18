@@ -1,3 +1,4 @@
+mod directory;
 mod keyring_store;
 mod loopback;
 mod media;
@@ -6,7 +7,7 @@ mod session;
 mod sync_views;
 mod verify;
 
-use crate::{Action, AuthState, Backend, Media, Preview, Snapshot};
+use crate::{Action, AuthState, Backend, Directory, DirectoryQuery, Media, Preview, Snapshot};
 use anyhow::{Context, Result, ensure};
 use keyring_store::Secrets;
 use matrix_sdk::{
@@ -39,6 +40,7 @@ pub struct MatrixBackend {
     snapshots: watch::Receiver<Arc<Snapshot>>,
     media: Arc<media::MediaStore>,
     previews: Arc<previews::PreviewStore>,
+    directory: Arc<directory::DirectoryStore>,
 }
 
 impl MatrixBackend {
@@ -63,6 +65,8 @@ impl MatrixBackend {
         let store = media.clone();
         let (previews, preview_rx) = previews::PreviewStore::new();
         let preview_store = previews.clone();
+        let (directory, directory_rx) = directory::DirectoryStore::new();
+        let directory_store = directory.clone();
         std::thread::Builder::new().name("rixmat-matrix".into()).stack_size(8 * 1024 * 1024).spawn(
             move || {
                 let mut actor = Actor {
@@ -74,11 +78,13 @@ impl MatrixBackend {
                     media_rx,
                     previews: preview_store,
                     preview_rx,
+                    directory: directory_store,
+                    directory_rx,
                 };
                 runtime.block_on(actor.run());
             },
         )?;
-        Ok(Self { actions, snapshots, media, previews })
+        Ok(Self { actions, snapshots, media, previews, directory })
     }
     pub fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
         self.snapshots.clone()
@@ -103,6 +109,9 @@ impl Backend for MatrixBackend {
     fn link_preview(&self, url: &str) -> Preview {
         self.previews.get(url)
     }
+    fn public_rooms(&self, query: &DirectoryQuery) -> Directory {
+        self.directory.get(query)
+    }
 }
 
 struct Actor {
@@ -114,6 +123,8 @@ struct Actor {
     media_rx: mpsc::UnboundedReceiver<media::Request>,
     previews: Arc<previews::PreviewStore>,
     preview_rx: mpsc::UnboundedReceiver<previews::Request>,
+    directory: Arc<directory::DirectoryStore>,
+    directory_rx: mpsc::UnboundedReceiver<directory::Request>,
 }
 
 impl Actor {
@@ -275,6 +286,10 @@ impl Actor {
                     previews::Request::Fetch(url) => self.previews.fetch(&client, url),
                     previews::Request::Landed => (),
                 },
+                Some(request) = self.directory_rx.recv() => match request {
+                    directory::Request::Fetch { key, since } => self.directory.fetch(&client, key, since),
+                    directory::Request::Landed => (),
+                },
                 action = self.rx.recv() => match action {
                     Some(Action::SignOut) => break true,
                     None => break false,
@@ -288,6 +303,7 @@ impl Actor {
         drop(verifier);
         self.media.clear();
         self.previews.clear();
+        self.directory.clear();
         // An idle sync can sit in a 30 s long-poll; dropping the service ends it anyway.
         let _ = timeout(Duration::from_secs(3), sync.stop()).await;
         drop(sync);

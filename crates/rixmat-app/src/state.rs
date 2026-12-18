@@ -29,10 +29,13 @@ pub(crate) struct AppState {
     pub(crate) nav_open: bool,
     pub(crate) members: Panel,
     pub(crate) pins_open: bool,
+    pub(crate) join: crate::join::Join,
     pub(crate) leave_menu: Option<String>,
     pub(crate) dm_id: TextEdit,
     pub(crate) new_name: TextEdit,
     pub(crate) creating: bool,
+    /// Which of the "+" form's choices shows.
+    pub(crate) new_kind: crate::view::sidebar::NewKind,
     pub(crate) new_encrypted: bool,
     /// Message whose raw event the debug inspector shows.
     pub(crate) inspected: Option<String>,
@@ -100,10 +103,12 @@ impl AppState {
             nav_open: false,
             members: Panel::default(),
             pins_open: false,
+            join: crate::join::Join::default(),
             leave_menu: None,
             dm_id: TextEdit::default(),
             new_name: TextEdit::default(),
             creating: false,
+            new_kind: Default::default(),
             new_encrypted: true,
             inspected: None,
             gifs: GifPicker::default(),
@@ -302,6 +307,7 @@ impl AppState {
         }
         if self.snap.active_room != room_before {
             self.members = Panel::default();
+            self.join_landed();
             self.pins_open = false;
             self.leave_menu = None;
             self.close_invite();
@@ -358,6 +364,7 @@ impl AppState {
         }
         self.members = Panel::default();
         self.pins_open = false;
+        self.close_join();
         self.leave_menu = None;
         self.dm_id = TextEdit::default();
         self.drafts.clear();

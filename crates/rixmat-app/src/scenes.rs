@@ -1,6 +1,7 @@
 use crate::gif_picker::Composer;
 use crate::mentions::Field;
 use crate::state::AppState;
+use crate::view::sidebar::NewKind;
 use crate::{reactions, reply_edit, settings, theme};
 use rixmat_sdk::{Action, AuthState, Person, mentions};
 
@@ -53,6 +54,14 @@ pub(crate) const SCENES: &[Scene] = &[
         s.theme = theme::preset("Paper Light").unwrap_or_default();
         s.open_members();
     }),
+    ("join", |s| new_scene(s, NewKind::Join, false)),
+    ("join-paper", |s| new_scene(s, NewKind::Join, true)),
+    ("new-room", |s| new_scene(s, NewKind::Room, false)),
+    ("new-room-paper", |s| new_scene(s, NewKind::Room, true)),
+    ("new-space", |s| new_scene(s, NewKind::Space, false)),
+    ("new-space-paper", |s| new_scene(s, NewKind::Space, true)),
+    ("new-dm", |s| new_scene(s, NewKind::Message, false)),
+    ("new-dm-paper", |s| new_scene(s, NewKind::Message, true)),
     ("room-prefs", room_prefs_scene),
     ("room-prefs-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
@@ -328,4 +337,15 @@ fn files(s: &mut AppState) {
     s.stage_bytes(&room, "ship-it.gif", rixmat_sdk::FAKE_GIF.to_vec());
     s.stage_bytes(&room, "release-plan.pdf", vec![0; 32000]);
     s.draft.replace_text("Friday’s release");
+}
+
+/// The sidebar's "+" form on one of its choices; the room list shows even in a narrow window.
+fn new_scene(s: &mut AppState, kind: NewKind, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.dispatch(Action::OpenThread(None));
+    s.creating = true;
+    s.new_kind = kind;
+    s.nav_open = true;
 }

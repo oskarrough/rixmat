@@ -3,7 +3,7 @@
 
 use crate::state::AppState;
 use crate::theme::Colors;
-use rixmat_sdk::{Backend, Media, Message, MessageKind, mentions};
+use rixmat_sdk::{Backend, Media, Message, MessageKind, RoomAddress, mentions};
 use rune::tok::radius;
 use rune::{Color, El, Image, ImageCache, LocalTime, PillStyle, TextStyle, Waker, col, el, text};
 use rune_kit::{Kit, Markdown, MarkdownStyle, PaletteSeed};
@@ -189,8 +189,11 @@ fn markdown(src: &str, me: &str, t: Colors) -> El {
             Some((PillStyle::new().bg(if user == me { mine } else { theirs }).radius(radius::SM), None))
         })
         .link_pill_key(pill_key)
-        .on_link_tx(|_: &mut AppState, url: &str, tx: &mut rune::Tx| {
-            if is_safe_link(url) && mentions::linked_user(url).is_none() {
+        .on_link_tx(|s: &mut AppState, url: &str, tx: &mut rune::Tx| {
+            let room = url.starts_with("https://matrix.to/").then(|| RoomAddress::parse(url)).flatten();
+            if let Some(room) = room {
+                s.follow_room_link(room, url, tx);
+            } else if is_safe_link(url) && mentions::linked_user(url).is_none() {
                 let _ = tx.open_url(url);
             }
         })

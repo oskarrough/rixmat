@@ -5,7 +5,7 @@
 use crate::state::AppState;
 use crate::theme::{self, Colors, ThemeDoc};
 use crate::view::widgets::field;
-use rixmat_sdk::{Action, Snapshot};
+use rixmat_sdk::{Action, RoomAddress, Snapshot};
 use rune::tok::radius;
 use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, hairline, row, spacer, text};
 
@@ -50,6 +50,7 @@ pub enum Cmd {
     Settings,
     SignOut,
     NewRoom,
+    Join(RoomAddress),
     /// Alt-Up/Down: by how many rooms, and whether only to unread ones.
     StepRoom(isize, bool),
     MarkRead,
@@ -208,6 +209,8 @@ pub fn results(snap: &Snapshot, active_theme: &ThemeDoc, query: &str) -> Vec<Ite
         let label = format!("Use theme “{}”", doc.name);
         return vec![item(Group::Actions, label, "Pasted", Cmd::UseTheme(Box::new(doc)))];
     }
+    let join = RoomAddress::parse(query).filter(|a| !snap.rooms.iter().any(|r| r.id == a.room));
+    let join = join.map(|a| item(Group::Rooms, format!("Join {}", a.room), "Join room", Cmd::Join(a)));
     let (scope, needle) = split_scope(query);
     let needle = needle.to_lowercase();
 
@@ -253,7 +256,7 @@ pub fn results(snap: &Snapshot, active_theme: &ThemeDoc, query: &str) -> Vec<Ite
     if scope == Scope::All {
         scored.sort_by_key(|(s, g, _)| (*g, -s));
         let mut counts = [0usize; 4];
-        let mut out = Vec::with_capacity(PER_GROUP * 4);
+        let mut out: Vec<Item> = join.into_iter().collect();
         for (_, g, hit) in scored {
             let slot = &mut counts[g as usize];
             if *slot < PER_GROUP {
@@ -264,7 +267,7 @@ pub fn results(snap: &Snapshot, active_theme: &ThemeDoc, query: &str) -> Vec<Ite
         out
     } else {
         scored.sort_by_key(|(s, _, _)| -s);
-        scored.into_iter().take(SCOPED).map(|(_, _, hit)| materialize(hit)).collect()
+        join.into_iter().chain(scored.into_iter().map(|(_, _, hit)| materialize(hit))).take(SCOPED).collect()
     }
 }
 
@@ -330,10 +333,8 @@ impl AppState {
             Cmd::SignOut => self.dispatch(Action::SignOut),
             Cmd::StepRoom(by, unread) => self.step_room(by, unread),
             Cmd::MarkRead => self.mark_room_read(),
-            Cmd::NewRoom => {
-                self.creating = true;
-                tx.focus("new-name-input", true);
-            }
+            Cmd::Join(address) => self.join_room(address),
+            Cmd::NewRoom => self.open_new(crate::view::sidebar::NewKind::Room, tx),
         }
     }
 }
@@ -568,6 +569,20 @@ mod tests {
         assert!(rt.find("palette").is_some());
         press(&mut rt, Key::Escape, Mods::NONE);
         assert!(rt.find("palette").is_none());
+    }
+
+    #[test]
+    fn an_address_you_are_not_in_offers_to_join_it() {
+        assert!(
+            labels(&results(&snap(), &ThemeDoc::default(), "#rust")).iter().all(|l| !l.starts_with("Join"))
+        );
+        let mut rt = app_rt();
+        press(&mut rt, Key::Command('k'), Mods::CMD);
+        rt.paste("https://matrix.to/#/%23rust%3Amatrix.org");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(labels(&rt.state.palette_results())[0], "Join #rust:matrix.org");
+        press(&mut rt, Key::Enter, Mods::NONE);
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("!rust:matrix.org"));
     }
 
     #[test]
