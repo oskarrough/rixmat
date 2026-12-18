@@ -10,7 +10,7 @@ scripts/dev-server.sh user alice secret123
 scripts/dev-server.sh user bob secret123
 ```
 
-In RIXMAT, type `http://127.0.0.1:6167` as the homeserver, click "Use password (local dev)" and sign in as `alice` / `secret123`. Users are `@alice:localhost` and so on.
+In RIXMAT, type `http://127.0.0.1:6167` as the homeserver, click "Use password" and sign in as `alice` / `secret123`. Users are `@alice:localhost` and so on.
 
 ```sh
 scripts/dev-server.sh stop     # stop, keep accounts

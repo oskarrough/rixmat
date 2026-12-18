@@ -308,6 +308,9 @@ impl AppState {
         let room_before = self.snap.active_room.take();
         let thread_before = self.snap.active_thread.clone();
         self.snap = self.backend.snapshot();
+        if matches!(self.snap.auth, AuthState::PasswordOnly(_)) {
+            self.signin.use_password = true;
+        }
         if self.snap.active_room != room_before || self.snap.active_thread != thread_before {
             self.emoji = None;
             if self.profile.as_ref().is_some_and(|p| p.in_window(None)) {

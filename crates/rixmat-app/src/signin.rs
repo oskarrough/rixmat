@@ -85,7 +85,7 @@ fn form(s: &AppState, notice: Option<&str>, error: Option<&str>, t: Colors) -> E
         );
     }
 
-    let toggle = if f.use_password { "Use browser sign-in" } else { "Use password (local dev)" };
+    let toggle = if f.use_password { "Use browser sign-in" } else { "Use password" };
     card.child(
         row().child(spacer()).child(
             button("toggle-password", toggle, Look::Ghost, t)
@@ -129,7 +129,7 @@ pub fn view(s: &AppState, t: Colors) -> El {
         AuthState::Restoring => text("Restoring session...").font(t.body()).color(t.text_secondary),
         AuthState::SigningIn { auth_url } => waiting(auth_url, t),
         AuthState::Failed(error) => form(s, None, Some(error), t),
-        AuthState::Notice(notice) => form(s, Some(notice), None, t),
+        AuthState::Notice(notice) | AuthState::PasswordOnly(notice) => form(s, Some(notice), None, t),
         AuthState::SignedOut | AuthState::SignedIn => form(s, None, None, t),
     };
     let card = if matches!(s.snap.auth, AuthState::Restoring) {

@@ -36,6 +36,8 @@ pub enum AuthState {
     Failed(String),
     /// Something to tell the user before they act, not a failed attempt.
     Notice(String),
+    /// Browser sign-in isn't offered by this server; the form switches to password.
+    PasswordOnly(String),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

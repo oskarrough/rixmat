@@ -173,6 +173,14 @@ pub(crate) const SCENES: &[Scene] = &[
         s.signin.homeserver.replace_text("http://127.0.0.1:6167");
         s.snap.auth = AuthState::Failed("Password sign-in failed: Invalid username or password".into());
     }),
+    ("signin-password-only", |s| {
+        s.dispatch(Action::SignOut);
+        s.signin.use_password = true;
+        s.signin.homeserver.replace_text("example.org");
+        s.snap.auth = AuthState::PasswordOnly(
+            "This server doesn't offer browser sign-in. Sign in with your password.".into(),
+        );
+    }),
     ("signin-keyring", |s| {
         s.dispatch(Action::SignOut);
         s.snap.auth = AuthState::Notice(

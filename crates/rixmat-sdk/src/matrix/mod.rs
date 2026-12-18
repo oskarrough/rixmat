@@ -17,7 +17,7 @@ use matrix_sdk::{
         registration::{ApplicationType, ClientMetadata, Localized, OAuthGrantType},
     },
     encryption::{BackupDownloadStrategy, EncryptionSettings},
-    ruma::{ServerName, serde::Raw},
+    ruma::{ServerName, api::client::session::get_login_types::v3::LoginType, serde::Raw},
     utils::UrlOrQuery,
 };
 use matrix_sdk_ui::sync_service::SyncService;
@@ -203,7 +203,7 @@ impl Actor {
         let builder = configure_server(builder(dir, &passphrase), homeserver.trim())?;
         let mut pending = None;
         let login = async {
-            let client = builder.build().await.context("Cannot connect to homeserver")?;
+            let client = builder.build().await.context("Can't reach that server")?;
             if let Some((username, password)) = password {
                 client
                     .matrix_auth()
@@ -214,38 +214,54 @@ impl Actor {
                     .await
                     .context("Password sign-in failed")?;
             } else {
-                let listener = TcpListener::bind("127.0.0.1:0").await?;
-                let uri: Url = format!("http://{}/callback", listener.local_addr()?).parse()?;
-                let mut metadata = ClientMetadata::new(
-                    ApplicationType::Native,
-                    vec![OAuthGrantType::AuthorizationCode { redirect_uris: vec![uri.clone()] }],
-                    Localized::new("https://github.com/oskarrough/rixmat".parse()?, []),
-                );
-                metadata.client_name = Some(Localized::new("Rixmat".to_owned(), []));
-                let registration = ClientRegistrationData::new(Raw::new(&metadata)?);
-                let oauth = client.oauth();
-                let data = oauth
-                    .login(uri, None, Some(registration), None)
-                    .build()
-                    .await
-                    .context("Cannot start browser sign-in")?;
-                pending = Some((oauth.clone(), data.state.clone()));
-                self.tx.send_replace(Arc::new(Snapshot {
-                    auth: AuthState::SigningIn { auth_url: data.url.to_string() },
-                    ..Default::default()
-                }));
-                (self.on_change)();
-                tokio::spawn(async move {
-                    let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                    if !Command::new(opener).arg(data.url.as_str()).status().await.is_ok_and(|s| s.success())
-                    {
-                        tracing::warn!("Open the sign-in link manually");
+                match browser_flow(&client).await? {
+                    Flow::OAuth => {
+                        let listener = TcpListener::bind("127.0.0.1:0").await?;
+                        let uri: Url = format!("http://{}/callback", listener.local_addr()?).parse()?;
+                        let mut metadata = ClientMetadata::new(
+                            ApplicationType::Native,
+                            vec![OAuthGrantType::AuthorizationCode { redirect_uris: vec![uri.clone()] }],
+                            Localized::new("https://github.com/oskarrough/rixmat".parse()?, []),
+                        );
+                        metadata.client_name = Some(Localized::new("Rixmat".to_owned(), []));
+                        let registration = ClientRegistrationData::new(Raw::new(&metadata)?);
+                        let oauth = client.oauth();
+                        let data = oauth
+                            .login(uri, None, Some(registration), None)
+                            .build()
+                            .await
+                            .context("Can't start browser sign-in")?;
+                        pending = Some((oauth.clone(), data.state.clone()));
+                        open_browser(&self.tx, &*self.on_change, data.url.to_string());
+                        let query = loopback::receive(listener, data.state.secret(), &["code", "error"]).await?;
+                        oauth.finish_login(UrlOrQuery::Query(query)).await.context("Browser sign-in failed")?;
                     }
-                });
-                let query = loopback::receive(listener, data.state.secret()).await?;
-                oauth.finish_login(UrlOrQuery::Query(query)).await.context("Browser sign-in failed")?;
+                    Flow::Sso { idp } => {
+                        let listener = TcpListener::bind("127.0.0.1:0").await?;
+                        // Legacy SSO has no state parameter; the server appends
+                        // loginToken to this URL, keeping ours.
+                        let state = format!("{:032x}", rand::random::<u128>());
+                        let redirect = format!("http://{}/callback?state={state}", listener.local_addr()?);
+                        let auth = client.matrix_auth();
+                        let url = auth
+                            .get_sso_login_url(&redirect, idp.as_deref())
+                            .await
+                            .context("Can't start browser sign-in")?;
+                        open_browser(&self.tx, &*self.on_change, url);
+                        let query = loopback::receive(listener, &state, &["loginToken"]).await?;
+                        let token = url::form_urlencoded::parse(query.as_bytes())
+                            .find_map(|(k, v)| (k == "loginToken").then(|| v.into_owned()))
+                            .context("Browser sign-in failed")?;
+                        auth.login_token(&token)
+                            .initial_device_display_name("Rixmat")
+                            .request_refresh_token()
+                            .send()
+                            .await
+                            .context("Browser sign-in failed")?;
+                    }
+                }
             }
-            Session::save(&**secrets, &client, &passphrase).context("Cannot save session")?;
+            Session::save(&**secrets, &client, &passphrase).context("Can't save session")?;
             Session::callbacks(secrets, &client, passphrase)?;
             Ok(client)
         };
@@ -316,6 +332,67 @@ impl Actor {
     }
 }
 
+/// Shows the waiting screen with `url` and opens it in the default browser.
+fn open_browser(tx: &watch::Sender<Arc<Snapshot>>, on_change: &dyn Fn(), url: String) {
+    tx.send_replace(Arc::new(Snapshot {
+        auth: AuthState::SigningIn { auth_url: url.clone() },
+        ..Default::default()
+    }));
+    on_change();
+    tokio::spawn(async move {
+        let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+        if !Command::new(opener).arg(&url).status().await.is_ok_and(|s| s.success()) {
+            tracing::warn!("Open the sign-in link manually");
+        }
+    });
+}
+
+enum Flow {
+    OAuth,
+    /// Legacy `m.login.sso`; with one provider we skip the server's picker.
+    Sso { idp: Option<String> },
+}
+
+/// The server offers password sign-in but no browser flow.
+#[derive(Debug)]
+struct PasswordOnly;
+
+impl std::fmt::Display for PasswordOnly {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("This server doesn't offer browser sign-in. Sign in with your password.")
+    }
+}
+
+impl std::error::Error for PasswordOnly {}
+
+/// OAuth (the server or its auth service publishes metadata), else legacy SSO.
+async fn browser_flow(client: &Client) -> Result<Flow> {
+    match client.oauth().server_metadata().await {
+        Ok(_) => return Ok(Flow::OAuth),
+        Err(e) if e.is_not_supported() => (),
+        Err(e) => return Err(e).context("Can't check how this server signs in"),
+    }
+    let types = client.matrix_auth().get_login_types().await.context("Can't check how this server signs in")?;
+    pick_flow(&types.flows)
+}
+
+fn pick_flow(flows: &[LoginType]) -> Result<Flow> {
+    if let Some(sso) = flows.iter().find_map(|f| match f {
+        LoginType::Sso(sso) => Some(sso),
+        _ => None,
+    }) {
+        let idp = match sso.identity_providers.as_slice() {
+            [one] => Some(one.id.clone()),
+            _ => None,
+        };
+        return Ok(Flow::Sso { idp });
+    }
+    if flows.iter().any(|f| matches!(f, LoginType::Password(_))) {
+        return Err(PasswordOnly.into());
+    }
+    anyhow::bail!("This server offers no sign-in Rixmat supports")
+}
+
 async fn interruptible<T>(
     rx: &mut mpsc::Receiver<Action>,
     login: impl Future<Output = Result<T>>,
@@ -326,7 +403,7 @@ async fn interruptible<T>(
         tokio::select! {
             biased;
             action=rx.recv()=>if matches!(action,None|Some(Action::CancelSignIn|Action::SignOut)){return Ok(None)},
-            result=&mut login=>return result.context("Sign-in expired")?.map(Some),
+            result=&mut login=>return result.map_err(|_| anyhow::anyhow!("Sign-in expired"))?.map(Some),
         }
     }
 }
@@ -369,7 +446,31 @@ fn auth_failure(error: &anyhow::Error, starting: bool) -> AuthState {
             AuthState::Notice(k.to_string())
         }
         Some(k) => AuthState::Failed(k.to_string()),
-        None => AuthState::Failed(format!("{error:#}")),
+        None if error.downcast_ref::<PasswordOnly>().is_some() => AuthState::PasswordOnly(PasswordOnly.to_string()),
+        None => AuthState::Failed(short_error(error)),
+    }
+}
+
+/// The outermost context plus the one detail that explains it: the server's own
+/// message when it sent one, else the innermost cause. Skips the restatements
+/// in between, and the detail when it only repeats the headline.
+fn short_error(error: &anyhow::Error) -> String {
+    let head = error.to_string();
+    let server = error.chain().find_map(|cause| {
+        let api = cause
+            .downcast_ref::<matrix_sdk::Error>()
+            .and_then(|e| e.as_client_api_error())
+            .or_else(|| cause.downcast_ref::<matrix_sdk::HttpError>().and_then(|e| e.as_client_api_error()))?;
+        match &api.body {
+            matrix_sdk::ruma::api::error::ErrorBody::Standard(body) => Some(body.message.clone()),
+            _ => None,
+        }
+    });
+    let detail = server.or_else(|| error.chain().nth(1).map(|_| error.root_cause().to_string()));
+    match detail {
+        Some(d) if !d.is_empty() && !head.contains(&d) && !d.contains(&head) => format!("{head}: {d}"),
+        Some(d) if d.contains(&head) => d,
+        _ => head,
     }
 }
 
@@ -422,6 +523,37 @@ mod tests {
         );
     }
 
+    fn flows(json: &str) -> Vec<LoginType> {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn legacy_sso_servers_get_browser_sign_in() {
+        // synapse.hwww.org's GET /login, which has no OAuth metadata.
+        let hwww = flows(
+            r#"[{"type":"m.login.sso","identity_providers":[{"id":"oidc-sso","name":"SSO"}]},
+            {"type":"m.login.token"},{"type":"m.login.password"},{"type":"m.login.application_service"}]"#,
+        );
+        assert!(matches!(pick_flow(&hwww), Ok(Flow::Sso { idp: Some(id) }) if id == "oidc-sso"));
+        let many = flows(
+            r#"[{"type":"m.login.sso","identity_providers":[{"id":"a","name":"A"},{"id":"b","name":"B"}]}]"#,
+        );
+        assert!(matches!(pick_flow(&many), Ok(Flow::Sso { idp: None })));
+        let password = pick_flow(&flows(r#"[{"type":"m.login.password"}]"#)).err().unwrap();
+        assert!(matches!(auth_failure(&password, false), AuthState::PasswordOnly(_)));
+        assert!(pick_flow(&flows(r#"[{"type":"m.login.token"}]"#)).is_err());
+    }
+
+    #[test]
+    fn sign_in_errors_do_not_repeat_themselves() {
+        let error = anyhow::anyhow!("OAuth 2.0 is not supported by the homeserver")
+            .context("authorization server discovery failed")
+            .context("Can't start browser sign-in");
+        assert_eq!(short_error(&error), "Can't start browser sign-in: OAuth 2.0 is not supported by the homeserver");
+        let same = anyhow::anyhow!("Sign-in expired").context("Sign-in expired");
+        assert_eq!(short_error(&same), "Sign-in expired");
+    }
+
     #[tokio::test]
     async fn cancellation_releases_listener() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -431,7 +563,7 @@ mod tests {
             tokio::task::yield_now().await;
             tx.send(Action::CancelSignIn).await.unwrap()
         };
-        let (result, ()) = tokio::join!(interruptible(&mut rx, loopback::receive(listener, "state")), cancel);
+        let (result, ()) = tokio::join!(interruptible(&mut rx, loopback::receive(listener, "state", &["code"])), cancel);
         assert!(result.unwrap().is_none());
         assert!(TcpListener::bind(addr).await.is_ok());
     }
