@@ -52,14 +52,23 @@ impl Views {
         let mut changes = room.subscribe_to_updates();
         let (tx, latest) = Self::publisher(&self.changed, RoomDetails::default());
         let errors = self.tx.clone();
+        let room_id = id.to_owned();
         let task = tokio::spawn(async move {
+            let mut reported = false;
             loop {
-                match details(&room).await {
-                    Ok(value) => {
-                        tx.publish(value);
-                    }
-                    Err(e) => {
-                        let _ = errors.send(Update::Failed(format!("Cannot load members: {e}")));
+                // Members of a room we haven't joined are forbidden (invites, left rooms).
+                if room.state() == RoomState::Joined {
+                    match details(&room).await {
+                        Ok(value) => {
+                            tx.publish(value);
+                        }
+                        // Once per opening: the next room change retries quietly.
+                        Err(e) if !reported => {
+                            reported = true;
+                            let message = format!("Cannot load members: {e}");
+                            let _ = errors.send(Update::RoomFailed { room_id: room_id.clone(), message });
+                        }
+                        Err(_) => (),
                     }
                 }
                 loop {
@@ -82,8 +91,9 @@ impl Views {
                                 break;
                             }
                         }
+                        Ok(_) => (),
                         Err(RecvError::Lagged(_)) => break,
-                        _ => return,
+                        Err(RecvError::Closed) => return,
                     }
                 }
             }

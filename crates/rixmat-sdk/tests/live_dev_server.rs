@@ -680,3 +680,41 @@ fn an_emote_arrives_as_an_emote() {
     alice.sign_out();
     bob.sign_out();
 }
+
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with users alice and bob"]
+fn an_invite_never_loads_members() {
+    use matrix_sdk::ruma::{
+        api::client::room::create_room::v3::Request,
+        events::{
+            InitialStateEvent,
+            room::history_visibility::{HistoryVisibility, RoomHistoryVisibilityEventContent},
+        },
+        user_id,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut alice = User::sign_in("alice");
+    // A world-readable room is one the SDK would ask the members of while only invited.
+    let room = runtime.block_on(async {
+        let bob = matrix_sdk::Client::builder().homeserver_url("http://127.0.0.1:6167").build().await.unwrap();
+        bob.matrix_auth().login_username("bob", "secret123").send().await.unwrap();
+        let mut request = Request::new();
+        request.invite = vec![user_id!("@alice:localhost").to_owned()];
+        request.initial_state = vec![
+            InitialStateEvent::with_empty_state_key(RoomHistoryVisibilityEventContent::new(
+                HistoryVisibility::WorldReadable,
+            ))
+            .to_raw_any(),
+        ];
+        bob.create_room(request).await.unwrap().room_id().to_string()
+    });
+    alice.until("invite", |s| s.invites.iter().any(|i| i.room_id == room));
+    // As a click on the invite's notification would.
+    alice.act(Action::SelectRoom(room.clone()));
+    alice.until("invite open", |s| s.active_room.as_ref() == Some(&room));
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(alice.backend.snapshot().last_error, None);
+    alice.act(Action::DeclineInvite(room.clone()));
+    alice.until("declined", |s| !s.invites.iter().any(|i| i.room_id == room));
+    alice.sign_out();
+}
