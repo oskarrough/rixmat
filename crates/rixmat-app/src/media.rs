@@ -7,7 +7,13 @@ use rixmat_sdk::{Backend, Media, Message, MessageKind, RoomAddress, mentions};
 use rune::tok::radius;
 use rune::{Color, El, Image, ImageCache, LocalTime, PillStyle, TextStyle, Waker, col, el, text};
 use rune_kit::{Kit, Markdown, MarkdownStyle, PaletteSeed};
-use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 /// The largest an inline image draws, in points.
 const MAX_W: f32 = 360.0;
@@ -15,14 +21,20 @@ const MAX_H: f32 = 260.0;
 /// The box a loading image without known dimensions holds.
 const PLACEHOLDER: (f32, f32) = (240.0, 135.0);
 
-/// Decoded images by mxc URL, so a frame doesn't rehash bytes it already decoded.
 /// Device pixels an avatar decodes to: the profile card's 56 pt at 2× with room to spare,
 /// and small enough that Rune keeps it on its lazy-mipmap path.
 const AVATAR_PX: f32 = 192.0;
 
+/// Decoded pixels kept for images not drawn lately; past this the least recently drawn go.
+const DECODED_BUDGET: usize = 96 * 1024 * 1024;
+/// An image asked for within this long counts as on screen and is never evicted.
+const IN_USE: Duration = Duration::from_secs(5);
+
+/// Decoded images by mxc URL (avatars under `avatar:`), so a frame doesn't rehash bytes it
+/// already decoded, with the least recently drawn dropped once they pass `DECODED_BUDGET`.
 pub struct Images {
     cache: ImageCache,
-    decoded: RefCell<HashMap<String, Image>>,
+    decoded: RefCell<HashMap<String, (Image, Cell<Instant>)>>,
 }
 
 impl Default for Images {
@@ -65,7 +77,9 @@ impl Images {
         key: &str,
         load: impl FnOnce(Arc<[u8]>) -> Image,
     ) -> Result<Option<Image>, String> {
-        if let Some(image) = self.decoded.borrow().get(key) {
+        let now = Instant::now();
+        if let Some((image, used)) = self.decoded.borrow().get(key) {
+            used.set(now);
             return Ok(Some(image.clone()));
         }
         match backend.media(mxc_url) {
@@ -73,9 +87,33 @@ impl Images {
             Media::Failed(e) => Err(e),
             Media::Ready(bytes) => {
                 let image = load(bytes);
-                self.decoded.borrow_mut().insert(key.to_owned(), image.clone());
+                self.evict(now, DECODED_BUDGET);
+                self.decoded.borrow_mut().insert(key.to_owned(), (image.clone(), Cell::new(now)));
                 Ok(Some(image))
             }
+        }
+    }
+
+    /// Drops the least recently drawn images until the rest fit `budget`, sparing any drawn
+    /// within `IN_USE`.
+    fn evict(&self, now: Instant, budget: usize) {
+        let mut decoded = self.decoded.borrow_mut();
+        let mut held: usize = decoded.values().map(|(image, _)| image.decoded_bytes()).sum();
+        if held <= budget {
+            return;
+        }
+        let mut idle: Vec<(Instant, String, usize)> = decoded
+            .iter()
+            .filter(|(_, (_, used))| now.duration_since(used.get()) > IN_USE)
+            .map(|(key, (image, used))| (used.get(), key.clone(), image.decoded_bytes()))
+            .collect();
+        idle.sort_unstable();
+        for (_, key, bytes) in idle {
+            if held <= budget {
+                break;
+            }
+            decoded.remove(&key);
+            held -= bytes;
         }
     }
 }
@@ -289,6 +327,22 @@ mod tests {
         assert_eq!(hh_mm(LocalTime::at_offset((13 * 60 + 7) * 60_000 + 59_999, 3600)), "14:07");
         let preformatted = Message { time: "15:40".into(), ..Default::default() };
         assert_eq!(clock(&preformatted), "15:40");
+    }
+
+    #[test]
+    fn eviction_drops_images_not_drawn_lately() {
+        let (images, backend) = (Images::default(), rixmat_sdk::FakeBackend::new());
+        for url in ["mxc://fake/poster", "mxc://fake/avatar-maya"] {
+            let image = images.get(&backend, url).unwrap().unwrap();
+            assert!(image.wait().is_ok());
+        }
+        let now = Instant::now();
+        let stale = now - IN_USE - Duration::from_secs(1);
+        images.decoded.borrow()["mxc://fake/poster"].1.set(stale);
+        images.evict(now, 0);
+        let decoded = images.decoded.borrow();
+        assert!(!decoded.contains_key("mxc://fake/poster"), "idle image goes");
+        assert!(decoded.contains_key("mxc://fake/avatar-maya"), "one drawn just now stays");
     }
 
     #[test]

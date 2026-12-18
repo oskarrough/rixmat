@@ -17,8 +17,11 @@ use matrix_sdk::{
         events::key::verification::request::ToDeviceKeyVerificationRequestEvent,
     },
 };
-use std::{future::pending, pin::Pin};
-use tokio::sync::mpsc;
+use std::{future::pending, pin::Pin, sync::Arc};
+use tokio::{
+    sync::{Notify, mpsc},
+    task::JoinHandle,
+};
 
 type Changes<T> = Pin<Box<dyn Stream<Item = T>>>;
 
@@ -59,13 +62,22 @@ pub(super) enum Wake {
 
 pub(super) struct Verifier {
     client: Client,
-    verification: matrix_sdk::Subscriber<VerificationState>,
-    recovery: Changes<RecoveryState>,
+    /// Fires when verification or recovery state changes. Watched from a task of its own:
+    /// eyeball keeps a waker per poll until the value changes, so polling them from the actor's
+    /// loop on every wake piled up wakers for the whole session.
+    base: Arc<Notify>,
+    base_task: JoinHandle<()>,
     incoming: mpsc::UnboundedReceiver<(OwnedUserId, OwnedTransactionId)>,
     _handler: EventHandlerDropGuard,
     flow: Option<Flow>,
     /// What an active flow or a failure shows over the base state.
     phase: Option<VerifyState>,
+}
+
+impl Drop for Verifier {
+    fn drop(&mut self) {
+        self.base_task.abort();
+    }
 }
 
 impl Verifier {
@@ -78,9 +90,22 @@ impl Verifier {
             }
         });
         let encryption = client.encryption();
+        let (mut verification, mut recovery) =
+            (encryption.verification_state(), Box::pin(encryption.recovery().state_stream()));
+        let base = Arc::new(Notify::new());
+        let notify = base.clone();
+        let base_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    Some(_) = verification.next() => notify.notify_one(),
+                    Some(_) = recovery.next() => notify.notify_one(),
+                    else => break,
+                }
+            }
+        });
         Self {
-            verification: encryption.verification_state(),
-            recovery: Box::pin(encryption.recovery().state_stream()),
+            base,
+            base_task,
             incoming,
             _handler: client.event_handler_drop_guard(handle),
             flow: None,
@@ -102,14 +127,13 @@ impl Verifier {
     /// can sit in a `select!`; pass the result to [`Self::apply`].
     pub async fn wake(&mut self) -> Wake {
         {
-            let Self { verification, recovery, incoming, flow, .. } = self;
+            let Self { base, incoming, flow, .. } = self;
             let (request, sas) = match flow {
                 Some(f) => (f.request_changes.as_mut(), f.sas_changes.as_mut()),
                 None => (None, None),
             };
             tokio::select! {
-                Some(_) = verification.next() => Wake::Base,
-                Some(_) = recovery.next() => Wake::Base,
+                () = base.notified() => Wake::Base,
                 Some((sender, id)) = incoming.recv() => Wake::Incoming(sender, id),
                 item = next(request) => if item.is_some() { Wake::Flow } else { Wake::RequestEnded },
                 item = next(sas) => if item.is_some() { Wake::Flow } else { Wake::SasEnded },

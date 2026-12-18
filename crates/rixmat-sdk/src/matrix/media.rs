@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::mpsc;
 
 /// Stop keeping new files once this much is cached; they download again on the next ask.
-const CACHE_BYTES: usize = 256 * 1024 * 1024;
+const CACHE_BYTES: usize = 64 * 1024 * 1024;
 
 pub(super) enum Request {
     Fetch(String),

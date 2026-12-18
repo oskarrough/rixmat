@@ -787,3 +787,71 @@ fn find_a_public_room_in_the_directory_and_join_it_by_alias() {
     }
     alice.sign_out();
 }
+
+fn rss_mb() -> f64 {
+    let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+    let pages: f64 = statm.split_whitespace().nth(1).and_then(|n| n.parse().ok()).unwrap_or(0.0);
+    pages * 4096.0 / 1048576.0
+}
+
+/// Prints RSS while switching rooms and opening threads; a leak climbs in a straight line.
+/// `VISITS=n` sets the rounds, `MODE=room` or `MODE=thread` isolates one kind of visit.
+#[test]
+#[ignore = "needs scripts/dev-server.sh running with user alice; measures, run with --nocapture"]
+fn memory_stays_flat_across_room_and_thread_visits() {
+    let mut alice = User::sign_in("alice");
+    let mut rooms = Vec::new();
+    for r in 0..4 {
+        let name = format!("mem-{}-{r}", std::process::id());
+        alice.act(Action::CreateRoom { name: name.clone(), encrypted: r % 2 == 0, space_id: None });
+        let room_id = alice
+            .until("room created", |s| s.active_room_info().is_some_and(|i| i.name == name))
+            .active_room
+            .unwrap();
+        for i in 0..40 {
+            alice.act(Action::SendMessage { room_id: room_id.clone(), body: format!("{name} message {i}"), thread_root: None });
+        }
+        let last = format!("{name} message 39");
+        let snap = alice.until("sent", |s| find(s, &last).is_some());
+        let root = find(&snap, &last).unwrap().id.clone();
+        for i in 0..10 {
+            alice.act(Action::SendMessage { room_id: room_id.clone(), body: format!("{name} reply {i}"), thread_root: Some(root.clone()) });
+        }
+        alice.act(Action::OpenThread(Some(root.clone())));
+        let last = format!("{name} reply 9");
+        alice.until("replies", |s| s.thread_messages().iter().any(|m| m.body == last && m.id.starts_with('$')));
+        rooms.push((room_id, root, last));
+    }
+    let visits = std::env::var("VISITS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let start = rss_mb();
+    let t0 = Instant::now();
+    for v in 1..=visits {
+        let mode = std::env::var("MODE").unwrap_or_default();
+        for (room_id, root, last) in &rooms {
+            if mode == "thread" {
+                alice.act(Action::SelectRoom(rooms[0].0.clone()));
+                alice.until("room", |s| s.active_room.as_ref() == Some(&rooms[0].0));
+                let (_, root, last) = &rooms[0];
+                alice.act(Action::OpenThread(Some(root.clone())));
+                alice.until("thread", |s| s.thread_messages().iter().any(|m| &m.body == last));
+                alice.act(Action::OpenThread(None));
+                alice.until("closed", |s| s.active_thread.is_none());
+                continue;
+            }
+            alice.act(Action::SelectRoom(room_id.clone()));
+            alice.until("room", |s| s.active_room.as_ref() == Some(room_id) && s.messages.iter().any(|m| &m.id == root));
+            if mode == "room" {
+                continue;
+            }
+            alice.act(Action::OpenThread(Some(root.clone())));
+            alice.until("thread", |s| s.thread_messages().iter().any(|m| &m.body == last));
+            alice.act(Action::OpenThread(None));
+            alice.until("closed", |s| s.active_thread.is_none());
+        }
+        if v % 25 == 0 {
+            let rss = rss_mb();
+            println!("visit {v:4}: RSS {rss:.1} MB (+{:.1}) {:.0}s", rss - start, t0.elapsed().as_secs_f64());
+        }
+    }
+    alice.sign_out();
+}

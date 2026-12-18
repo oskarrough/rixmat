@@ -9,6 +9,8 @@ mod join;
 mod keys;
 mod link_preview;
 mod media;
+#[cfg(test)]
+mod memory;
 mod mentions;
 mod menus;
 mod notify;
