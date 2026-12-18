@@ -1,6 +1,18 @@
 # RIXMAT
 
-- Design compass: Zed-neat, Slack-friendly, fast; small composable primitives, no fluff. Settings is the one full overlay; everything else stays inline.
+A Matrix desktop client in Rust on Rune. Zed-neat, Slack-friendly, fast; small composable primitives, no fluff. Settings is the one full overlay; everything else stays inline.
+
+## Rules
+
+- Type `mbx` wherever you'd type `cargo` (`mbx build`, `mbx test -p rixmat-app`, `mbx clippy`); run scripts as `PATH=~/.local/share/mbx/bin:$PATH ./scripts/check.sh`. Plain `cargo` skips the shared cache and costs a 6-minute cold build.
+- Write the change and push it to `main`. Don't build, check, test or snapshot first unless asked; main need not be green, and we fix what breaks.
+- jj, not git: `jj describe -m "…"`, `jj bookmark set main -r <change>`, `jj git push --bookmark main`. Fetch and rebase before pushing. No side branches.
+- Commit descriptions are one short title (about 60 characters, what changed from the user's seat) and no body.
+- `unwrap`/`expect`/`dbg!` are denied outside tests. Few comments.
+- Anything that cost you time becomes one sentence under Notes.
+
+## Notes
+
 - Rune at the pinned rev: `on_submit` handlers take `(&mut S, &mut Tx)`, cross-axis centring is `items_center()`, and headless tests should drive the UI with `Runtime::click(key)`, since mutating `rt.state` directly doesn't rerun the view; look methods up in Rune's `docs/api-index.md` before guessing.
 - Keep the Matrix actor spawn non-generic inside rixmat-sdk (recursion_limit 256): a generic spawn compiled in tests but overflowed Rust’s default query depth when a separate binary called MatrixBackend::new.
 - `rune::is_headless()` and `rune::extra_args()` work before `run`; the app uses them to force `FakeBackend` for `--snap`/`--scene` and to read `--fake`, and bridges `MatrixBackend` through `App::new(spec).handle()` + `.init(..)`.
@@ -12,9 +24,7 @@
 - Prefs persist only when `AppState::prefs_path` is set (live `main`); change the Debug inspector through `AppState::toggle_debug` and themes through `set_theme` so they save.
 - Popouts are shared windows keyed `popout:<room>` / `popout-thread:<root>`; each dispatches `Action::Pin` so the live backend keeps that timeline loaded after the main window moves on, and unpins on close. Image bytes come from `Backend::media(mxc)`, which starts the download (decrypting via the source noted at projection) and wakes the UI when it lands.
 - Don't share one `CARGO_TARGET_DIR` between jj workspaces of this repo: Cargo hashes workspace members by relative path, so another checkout's build makes yours look `Fresh` with stale code.
-- Builds on the office machine are cached across checkouts by mbx (mr-boxington), not sccache: type `mbx` wherever you'd type `cargo` (`mbx build`, `mbx test -p rixmat-app`, `mbx clippy`), and run scripts as `PATH=~/.local/share/mbx/bin:$PATH ./scripts/check.sh`, since plain `cargo` in an agent's shell skips the cache and costs a 6-minute cold build.
 - Layout of `rixmat-app/src`: `main.rs` only wires startup (`spec`, `app`, `main`); `AppState` and its methods live in `state.rs`, the root `view` and `Columns` in `view.rs`, one region per file under `view/` (`sidebar`, `switcher` (space menu, profile, Settings), `room_header`, `timeline`, `thread`, `composer`, shared `widgets`), `--scene` setups in `scenes.rs`, global shortcuts in `keys.rs`. A feature's code and tests go in its region's file (tests in that file's `mod tests`, using the shared `rt()`/`app_rt()`/`press`/… from `test_support.rs`); a self-contained feature gets its own module, like `gif_picker` or `palette`.
-- Styling changes pass a quick gate before pushing: `cargo fmt --all` and `cargo check -p rixmat-app`, plus that file's tests (`cargo test -p rixmat-app <module>:: -- --test-threads=4`) when the change touches state, the SDK or keys; the full `./scripts/check.sh` (fmt, clippy `-D warnings` with `[workspace.lints]`, all tests) runs afterwards on main. `unwrap`/`expect`/`dbg!` are denied outside tests.
 - Live views publish through `Feed`s (a `watch` value per task plus one shared `Notify`), never a queue of full snapshots; build every timeline through `Views::live`. Local echoes carry `Message::pending`/`failed`; check `Message::acknowledged()` before anything needs a real event ID (threads, reactions).
 - Anything account-local in `AppState` (drafts, inputs, errors, decoded images, popouts) must be reset in `AppState::forget_account`, which runs on sign-out or account change. Background work that finishes later (GIF downloads, searches) captures its target and request ID up front and drops a stale answer.
 - Markdown styles come from `Kit::from_palette` on the resolved theme in `media::markdown`, so they follow theme changes.
@@ -46,7 +56,6 @@
 - The view root's `on_key_preview(keys::on_key)` runs before any focused field, so a key that should only act when nothing else wants it (Escape marking the room read) goes last in the composer's `chain_on_input_key` and in `AppSpec::on_key` (`keys::on_app_key`), never in the preview. Opening a fake room marks it read through `poll`, so unread-room tests must not visit the rooms they expect to stay unread.
 - Every button, field and toggle comes from `view/controls.rs`: `button` with a `Look` (Primary, Default, Ghost, Danger), `disabled_button`, `toggle`, `icon_btn`, `segmented`/`segment`, `row_btn`, `switch`/`labelled_switch`/`switch_row`, `field`, `search_field`, `search_button`, `pressable`, plus `primary_row` and `GAP` for forms. New UI must use them; the look decides fill, ink and hover/press/focus/selected colours (all from `Colors`: `step`, `selected`, `control_h`, `control_font`), so call sites never set those. `--scene controls` (and `controls-paper`) shows every control in every state. Invite lives in the Room details panel and the room menu, not the header.
 - Rune's `scene_hover` and `scene_focus` each take one key per scene (the last call wins), so a sheet of states paints the others from the same rules.
-- Commit descriptions are one short title (about 60 characters, what changed from the user's seat) and no body.
 - Inline playback uses Rune’s default `Player::stream` / `audio_stream` with `MediaStream::from_bytes` (Linux loads system GStreamer and codecs at runtime); headless players use a virtual clock, so test live decoding separately from card controls.
 - `Runtime::find(key)` answers a point, not an element; read an element's text with `rt.elements()` and its `key`. The sidebar's "+" form (`NewKind`: Join, Room, Space, DM) and the room directory (`Backend::public_rooms`, pulled per query like link previews, so stale searches never show) live in `view/sidebar.rs` and `join.rs`.
 - Rune fills `ClipboardContent::image()` only from `image/png`, and WSLg offers Windows images only as `image/bmp`, so `attachments::paste_image` reads other image types by MIME from `offered_types()`; a `MemoryClipboard` puts custom types in `custom_type`, but the real Wayland read doesn't, so never rely on it.
