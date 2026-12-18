@@ -41,7 +41,7 @@ Without a system keyring, add `RIXMAT_INSECURE_SESSION_FILE=1`.
 
 ## Themes
 
-In Ctrl-K, `!theme` switches themes. Paste RIXMAT theme JSON, a Zed theme file or an Omarchy `colors.toml` to import one; "Copy theme JSON" copies the current one. A theme is three colours per appearance:
+In Ctrl-K, `!theme` switches themes. Paste RIXMAT theme JSON, a Zed theme file or an Omarchy `colors.toml` to import one; "Copy theme" copies the current one. In Settings > Appearance, New theme copies the theme you are on into one you can edit. A theme is three colours per appearance:
 
 ```json
 {"version":1,"name":"Dusk","dark":{"bg":"#1e1e2e","fg":"#cdd6f4","accent":"#89b4fa"}}

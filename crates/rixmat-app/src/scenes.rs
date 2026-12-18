@@ -23,6 +23,11 @@ pub(crate) const SCENES: &[Scene] = &[
         }
         s.open_appearance(true);
     }),
+    ("appearance-new", |s| {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+        s.open_appearance(false);
+        s.new_theme();
+    }),
     ("appearance-paper", |s| {
         s.theme = theme::preset("Paper Light").unwrap_or_default();
         s.open_appearance(false);

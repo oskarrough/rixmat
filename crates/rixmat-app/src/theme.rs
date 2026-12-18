@@ -82,12 +82,12 @@ impl Slot {
     pub fn label(self) -> &'static str {
         match self {
             Self::Bg => "Background",
-            Self::Surface => "Surface",
+            Self::Surface => "Panels",
             Self::Text => "Text",
             Self::Muted => "Muted text",
-            Self::Border => "Border",
+            Self::Border => "Borders",
             Self::Accent => "Accent",
-            Self::Danger => "Danger",
+            Self::Danger => "Errors",
         }
     }
 
@@ -149,16 +149,34 @@ fn doc(name: &str, dark: Option<Variant>, light: Option<Variant>) -> ThemeDoc {
     ThemeDoc { version: 1, name: name.into(), dark, light }
 }
 
-pub const DEFAULT: &str = "Zed Dark";
+pub const DEFAULT: &str = "Slate";
 
 /// The built-in themes, the default first.
 pub fn presets() -> Vec<ThemeDoc> {
     vec![
         doc(DEFAULT, variant("#282c33", "#dce0e5", "#74ade8"), variant("#fafafa", "#242529", "#5c78e2")),
         doc("Dusk", variant("#1e1e2e", "#cdd6f4", "#89b4fa"), None),
-        doc("Slack Warm", variant("#1a1d21", "#d1d2d3", "#e8912d"), variant("#f8f6f2", "#1d1c1d", "#611f69")),
+        doc("Warm", variant("#1a1d21", "#d1d2d3", "#e8912d"), variant("#f8f6f2", "#1d1c1d", "#611f69")),
         doc("Paper Light", None, variant("#f6f1e7", "#2b2a27", "#b5542b")),
     ]
+}
+
+/// Built-in themes' earlier names and what they are called now; a rename adds a row here.
+const RENAMED: [(&str, &str); 2] = [("Zed Dark", DEFAULT), ("Slack Warm", "Warm")];
+
+/// `name` with an earlier built-in name, alone or leading a copy's name ("Zed Dark Copy"),
+/// swapped for the current one.
+pub fn current_name(name: &str) -> String {
+    for (old, new) in RENAMED {
+        let Some(head) = name.get(..old.len()) else {
+            continue;
+        };
+        let rest = &name[old.len()..];
+        if head.eq_ignore_ascii_case(old) && (rest.is_empty() || rest.starts_with(' ')) {
+            return format!("{new}{rest}");
+        }
+    }
+    name.to_owned()
 }
 
 pub fn preset(name: &str) -> Option<ThemeDoc> {
@@ -193,13 +211,13 @@ impl ThemeDoc {
     /// isn't `#rgb`/`#rrggbb`.
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
-            return Err(format!("Unsupported theme version {}", self.version));
+            return Err(format!("version {} is newer than this app knows", self.version));
         }
         if self.name.trim().is_empty() {
-            return Err("Theme needs a name".into());
+            return Err("it has no name".into());
         }
         if self.dark.is_none() && self.light.is_none() {
-            return Err("Theme needs a \"dark\" or \"light\" variant".into());
+            return Err("it has no \"dark\" or \"light\" colours".into());
         }
         for v in [&self.dark, &self.light].into_iter().flatten() {
             let fields = [
@@ -215,7 +233,7 @@ impl ThemeDoc {
                 if let Some(value) = value
                     && parse_color(value).is_none()
                 {
-                    return Err(format!("“{value}” isn't a colour for {field}"));
+                    return Err(format!("“{value}” isn't a colour ({field})"));
                 }
             }
         }
@@ -240,13 +258,18 @@ pub fn normalize(s: &str) -> Option<String> {
 }
 
 /// Reads whatever was pasted: our portable JSON, a Zed theme file, or an Omarchy `colors.toml`.
+/// The error names no other product, since people see it.
 pub fn import(text: &str) -> Result<ThemeDoc, String> {
+    read(text).map_err(|why| format!("This isn't a theme we can read: {why}"))
+}
+
+fn read(text: &str) -> Result<ThemeDoc, String> {
     let trimmed = text.trim();
     let doc = if trimmed.starts_with('{') {
         let value: serde_json::Value =
-            serde_json::from_str(trimmed).map_err(|e| format!("Not valid JSON: {e}"))?;
+            serde_json::from_str(trimmed).map_err(|e| format!("the JSON is broken ({e})"))?;
         if value.get("version").is_some() {
-            serde_json::from_value(value).map_err(|e| format!("Not a RIXMAT theme: {e}"))?
+            serde_json::from_value(value).map_err(|e| format!("{e}"))?
         } else {
             from_zed_value(&value)?
         }
@@ -261,9 +284,9 @@ pub fn import(text: &str) -> Result<ThemeDoc, String> {
 /// blue in its ANSI palette). Light or dark is read off the background.
 pub fn from_omarchy(toml: &str, name: &str) -> Result<ThemeDoc, String> {
     let get = |key: &str| toml_value(toml, key);
-    let bg = get("background").ok_or("colors.toml has no background")?;
-    let fg = get("foreground").ok_or("colors.toml has no foreground")?;
-    let accent = get("accent").or_else(|| get("color4")).ok_or("colors.toml has no accent")?;
+    let bg = get("background").ok_or("no background colour")?;
+    let fg = get("foreground").ok_or("no foreground colour")?;
+    let accent = get("accent").or_else(|| get("color4")).ok_or("no accent colour")?;
     three(name, &bg, &fg, &accent, None)
 }
 
@@ -296,18 +319,18 @@ fn from_zed_value(value: &serde_json::Value) -> Result<ThemeDoc, String> {
     let themes: Vec<&serde_json::Value> = match value.get("themes").and_then(|t| t.as_array()) {
         Some(list) => list.iter().collect(),
         None if value.get("style").is_some() => vec![value],
-        None => return Err("Not a Zed theme: no \"themes\" or \"style\"".into()),
+        None => return Err("no \"themes\" or \"style\" in it".into()),
     };
     let family = value.get("name").and_then(|n| n.as_str());
     let mut out: Option<ThemeDoc> = None;
     for theme in themes {
-        let style = theme.get("style").ok_or("Zed theme has no style")?;
+        let style = theme.get("style").ok_or("a theme in it has no \"style\"")?;
         let pick = |keys: &[&str]| keys.iter().find_map(|k| style.get(*k)?.as_str().map(str::to_owned));
-        let bg = pick(&["background", "editor.background"]).ok_or("Zed theme has no background")?;
-        let fg = pick(&["text", "editor.foreground"]).ok_or("Zed theme has no text colour")?;
+        let bg = pick(&["background", "editor.background"]).ok_or("no background colour")?;
+        let fg = pick(&["text", "editor.foreground"]).ok_or("no text colour")?;
         let accent = pick(&["text.accent", "icon.accent", "border.focused"])
             .or_else(|| style.get("players")?.get(0)?.get("cursor")?.as_str().map(str::to_owned))
-            .ok_or("Zed theme has no accent")?;
+            .ok_or("no accent colour")?;
         let extras = Extras {
             surface: pick(&["surface.background", "elevated_surface.background"]),
             muted: pick(&["text.muted"]),
@@ -319,7 +342,7 @@ fn from_zed_value(value: &serde_json::Value) -> Result<ThemeDoc, String> {
             Some("dark") => Some(true),
             _ => None,
         };
-        let name = family.or_else(|| theme.get("name")?.as_str()).unwrap_or("Zed import");
+        let name = family.or_else(|| theme.get("name")?.as_str()).unwrap_or("Imported theme");
         let one = one_variant(name, &bg, &fg, &accent, extras, dark)?;
         match &mut out {
             None => out = Some(one),
@@ -333,7 +356,7 @@ fn from_zed_value(value: &serde_json::Value) -> Result<ThemeDoc, String> {
             }
         }
     }
-    out.ok_or_else(|| "Zed theme file has no themes".into())
+    out.ok_or_else(|| "its \"themes\" list is empty".into())
 }
 
 #[derive(Default)]
@@ -706,6 +729,20 @@ mod tests {
         assert_eq!(t.name, "One");
         assert_eq!(t.dark, variant("#282c33", "#dce0e5", "#74ade8"));
         assert_eq!(t.light, variant("#fafafa", "#242529", "#5c78e2"));
-        assert!(import(r#"{"name":"x"}"#).is_err());
+        let err = import(r#"{"name":"x"}"#).unwrap_err();
+        assert!(err.starts_with("This isn't a theme we can read: "), "{err}");
+        assert!(!err.contains("Zed"), "{err}");
+    }
+
+    #[test]
+    fn earlier_preset_names_map_to_current_ones() {
+        assert_eq!(current_name("Zed Dark"), DEFAULT);
+        assert_eq!(current_name("slack warm"), "Warm");
+        assert_eq!(current_name("Zed Dark Copy 2"), format!("{DEFAULT} Copy 2"));
+        assert_eq!(current_name("Zed Darker"), "Zed Darker");
+        assert_eq!(current_name("Dusk"), "Dusk");
+        for (_, new) in RENAMED {
+            assert!(preset(new).is_some(), "{new}");
+        }
     }
 }

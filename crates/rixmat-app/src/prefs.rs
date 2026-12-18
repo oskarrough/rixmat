@@ -68,9 +68,16 @@ impl Prefs {
         }
     }
 
-    /// The custom themes, including one saved by an older version under `theme`.
+    /// The custom themes, including one saved by an older version under `theme`. Copies named
+    /// after a renamed built-in ("Zed Dark Copy") take its new name when that is free.
     pub fn custom_themes(&self) -> Vec<ThemeDoc> {
         let mut list = self.themes.clone();
+        for i in 0..list.len() {
+            let name = theme::current_name(&list[i].name);
+            if !list.iter().any(|t| t.name.eq_ignore_ascii_case(&name)) {
+                list[i].name = name;
+            }
+        }
         if let Some(old) = &self.theme
             && old.validate().is_ok()
             && theme::preset(&old.name).is_none()
@@ -84,12 +91,17 @@ impl Prefs {
     /// The saved theme: a preset by name (so preset fixes reach old prefs), else a saved custom
     /// theme, else the default.
     pub fn theme(&self) -> ThemeDoc {
-        if let Some(name) = self.theme_name.as_deref() {
-            if let Some(t) = theme::preset(name) {
+        if let Some(saved) = self.theme_name.as_deref() {
+            let name = theme::current_name(saved);
+            if let Some(t) = theme::preset(&name) {
                 return t;
             }
-            if let Some(t) = self.custom_themes().into_iter().find(|t| t.name.eq_ignore_ascii_case(name)) {
-                return t;
+            let custom = self.custom_themes();
+            if let Some(t) = [name.as_str(), saved]
+                .into_iter()
+                .find_map(|n| custom.iter().find(|t| t.name.eq_ignore_ascii_case(n)))
+            {
+                return t.clone();
             }
         }
         self.theme.clone().filter(|t| t.validate().is_ok()).unwrap_or_default()
@@ -187,6 +199,25 @@ mod tests {
         assert_eq!(prefs.custom_themes(), vec![old]);
         assert_eq!(prefs.text_size(), theme::BASE_TEXT_SIZE);
         assert_eq!(prefs.density(), Density::Comfortable);
+    }
+
+    #[test]
+    fn earlier_built_in_names_load_as_the_renamed_themes() {
+        let old: Prefs = serde_json::from_str(r#"{"theme_name":"Slack Warm"}"#).unwrap();
+        assert_eq!(old.theme(), theme::preset("Warm").unwrap());
+
+        let mut copy = theme::preset(theme::DEFAULT).unwrap();
+        copy.name = "Zed Dark Copy".into();
+        copy.dark.as_mut().unwrap().bg = "#123456".into();
+        let json = serde_json::json!({"theme_name": "Zed Dark Copy", "themes": [copy]}).to_string();
+        let prefs: Prefs = serde_json::from_str(&json).unwrap();
+        let loaded = prefs.theme();
+        assert_eq!(loaded.name, format!("{} Copy", theme::DEFAULT));
+        assert_eq!(loaded.dark.as_ref().unwrap().bg, "#123456");
+        assert_eq!(prefs.custom_themes(), vec![loaded]);
+
+        let plain: Prefs = serde_json::from_str(r#"{"theme_name":"Zed Dark"}"#).unwrap();
+        assert_eq!(plain.theme(), ThemeDoc::default());
     }
 
     #[test]

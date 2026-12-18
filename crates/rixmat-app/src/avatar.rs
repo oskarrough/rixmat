@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn colours_are_stable_and_readable_in_both_themes() {
-        let dark = theme::resolve(&theme::preset("Zed Dark").unwrap(), true);
+        let dark = theme::resolve(&theme::preset(theme::DEFAULT).unwrap(), true);
         let light = theme::resolve(&theme::preset("Paper Light").unwrap(), true);
         for t in [dark, light] {
             let a = colors("@kumbel:matrix.org", t);

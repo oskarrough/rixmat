@@ -138,7 +138,8 @@ impl AppState {
         }
     }
 
-    pub(crate) fn duplicate_theme(&mut self) {
+    /// Copies the theme on screen into a new custom theme and selects it, ready to rename.
+    pub(crate) fn new_theme(&mut self) {
         let mut doc = self.theme.clone();
         doc.name = self.fresh_name(&format!("{} Copy", doc.name));
         self.custom_themes.push(doc.clone());
@@ -194,20 +195,41 @@ fn group(title: &str, body: El, t: Colors) -> El {
     col().w_full().gap(8.0).child(text(title).font(t.section()).color(t.text_secondary)).child(body)
 }
 
+/// The colour the UI paints for `slot` now: what was typed, or derived when left on Auto.
+fn painted(slot: Slot, t: Colors) -> rune::Color {
+    match slot {
+        Slot::Bg => t.bg,
+        Slot::Surface => t.card,
+        Slot::Text => t.text,
+        Slot::Muted => t.text_secondary,
+        Slot::Border => t.card_border,
+        Slot::Accent => t.accent,
+        Slot::Danger => t.danger,
+    }
+}
+
 fn hex_field(s: &AppState, slot: Slot, t: Colors) -> El {
     let idx = slot.index();
     let placeholder = if slot.required() { "#rrggbb" } else { "Auto" };
-    col().w(112.0).gap(3.0).child(text(slot.label()).font(t.label()).color(t.text_secondary)).child(
-        field(
-            &s.appearance.hex[idx],
-            &format!("theme-hex-{}", slot.key()),
-            slot.label(),
-            placeholder.into(),
-            t,
-        )
-        .w_full()
-        .on_edit(move |s: &mut AppState| &mut s.appearance.hex[idx])
-        .on_input_change(move |s: &mut AppState, _: &mut Tx| s.apply_hex(slot)),
+    let chip = el()
+        .key(format!("theme-chip-{}", slot.key()))
+        .size(18.0, 18.0)
+        .radius(4.0)
+        .fill(painted(slot, t))
+        .border(1.0, t.step(4.0));
+    col().w(136.0).gap(3.0).child(text(slot.label()).font(t.label()).color(t.text_secondary)).child(
+        row().w_full().gap(6.0).items_center().child(chip).child(
+            field(
+                &s.appearance.hex[idx],
+                &format!("theme-hex-{}", slot.key()),
+                slot.label(),
+                placeholder.into(),
+                t,
+            )
+            .grow(1.0)
+            .on_edit(move |s: &mut AppState| &mut s.appearance.hex[idx])
+            .on_input_change(move |s: &mut AppState, _: &mut Tx| s.apply_hex(slot)),
+        ),
     )
 }
 
@@ -233,14 +255,26 @@ pub(crate) fn section(s: &AppState, t: Colors) -> El {
     }
 
     let custom = theme::preset(&s.theme.name).is_none();
-    let mut actions =
-        row().w_full().gap(8.0).flex_wrap().child(
-            button("theme-duplicate", "Duplicate", Look::Default, t).on_press(AppState::duplicate_theme),
+    let mut actions = row().w_full().gap(8.0).items_center().child(
+        button("theme-new", "New theme", Look::Default, t).on_press(|s: &mut AppState, tx: &mut Tx| {
+            s.new_theme();
+            tx.focus("theme-name", false);
+        }),
+    );
+    if !custom {
+        actions = actions.child(
+            text("Built-in themes can't be edited. New theme makes a copy you can change.")
+                .key("theme-built-in")
+                .font(t.label())
+                .color(t.text_secondary)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
         );
-    if custom {
+    } else {
         actions = actions
             .child(
-                button("theme-copy-json", "Copy as JSON", Look::Default, t)
+                button("theme-copy-json", "Copy theme", Look::Default, t)
                     .on_press(|s: &mut AppState, tx: &mut Tx| tx.copy(s.theme.to_json())),
             )
             .child(
@@ -263,6 +297,7 @@ pub(crate) fn section(s: &AppState, t: Colors) -> El {
                         .child(text("Name").font(t.label()).color(t.text_secondary))
                         .child(
                             field(&s.appearance.rename, "theme-name", "Theme name", "Name".into(), t)
+                                .select_all_on_focus(true)
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .on_edit(|s: &mut AppState| &mut s.appearance.rename)
@@ -302,7 +337,7 @@ pub(crate) fn section(s: &AppState, t: Colors) -> El {
                             &s.appearance.import,
                             "theme-import",
                             "Import theme",
-                            "Paste Zed JSON or colors.toml".into(),
+                            "Paste a theme".into(),
                             t,
                         )
                         .grow(1.0)
@@ -375,12 +410,13 @@ mod tests {
             .count();
         assert!(swatches >= 16, "four preset rows of four swatches, got {swatches}");
         let dark = rt.state.colors(true);
-        let zed = theme::resolve(&theme::preset(theme::DEFAULT).unwrap(), true);
-        assert!(rt.elements().iter().any(|e| e.fill == zed.bg && (e.rect[2] - 12.0).abs() < 0.5));
+        let slate = theme::resolve(&theme::preset(theme::DEFAULT).unwrap(), true);
+        assert!(rt.elements().iter().any(|e| e.fill == slate.bg && (e.rect[2] - 12.0).abs() < 0.5));
         rt.click("theme-1");
         assert_eq!(rt.state.theme.name, "Dusk");
         assert_ne!(rt.state.colors(true).bg, dark.bg);
         assert!(rt.find("theme-editor").is_none(), "presets have no colour editor");
+        assert!(rt.find("theme-built-in").is_some(), "and say how to get one");
     }
 
     #[test]
@@ -426,11 +462,13 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_rename_edit_and_delete_a_custom_theme() {
+    fn new_theme_rename_edit_and_delete() {
         let mut rt = appearance_rt();
-        rt.click("theme-duplicate");
+        rt.click("theme-new");
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.theme.name, "Zed Dark Copy");
+        assert_eq!(rt.state.theme.name, format!("{} Copy", theme::DEFAULT));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.presented_focus_key(), Some("theme-name"), "New theme puts you in its name");
         assert_eq!(rt.state.custom_themes.len(), 1);
         assert!(rt.find("theme-editor").is_some());
         assert_eq!(rt.state.custom_themes[0].dark.as_ref().unwrap().bg, "#282c33");
@@ -474,7 +512,7 @@ mod tests {
     fn copy_as_json_matches_what_import_accepts() {
         let mut rt = appearance_rt();
         rt.click("theme-1");
-        rt.click("theme-duplicate");
+        rt.click("theme-new");
         rt.frame(1.0 / 60.0);
         rt.click("theme-copy-json");
         let copied = rt.take_copy_request().map(|c| c.to_string()).unwrap_or_default();
@@ -520,6 +558,22 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rect(&rt, "msg-m1").unwrap()[3] < message, "message rows tighten");
         assert!(rect(&rt, "room-r-general").unwrap()[3] < room, "room list rows tighten");
+    }
+
+    #[test]
+    fn prefs_naming_earlier_built_ins_load_the_renamed_themes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prefs.json");
+        std::fs::write(&path, r#"{"theme_name":"Slack Warm"}"#).unwrap();
+        let s = AppState::default().with_prefs(path.clone());
+        assert_eq!(s.theme, theme::preset("Warm").unwrap());
+        assert!(s.error.is_none());
+
+        std::fs::write(&path, r#"{"theme_name":"Zed Dark"}"#).unwrap();
+        let s = AppState::default().with_prefs(path);
+        assert_eq!(s.theme.name, theme::DEFAULT);
+        assert_eq!(s.theme, ThemeDoc::default());
+        assert!(s.error.is_none());
     }
 
     #[test]

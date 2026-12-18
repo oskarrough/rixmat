@@ -200,7 +200,7 @@ fn action_candidates(snap: &Snapshot, active_theme: &ThemeDoc, out: &mut Vec<Ite
         let hint = if t.name == active_theme.name { "Active" } else { "" };
         out.push(item(Group::Actions, format!("Theme: {}", t.name), hint, Cmd::Theme(t.name.clone())));
     }
-    out.push(item(Group::Actions, "Copy theme JSON", "Paste a theme here to import", Cmd::CopyTheme));
+    out.push(item(Group::Actions, "Copy theme", "Paste a theme here to import", Cmd::CopyTheme));
     out.push(item(Group::Actions, "Sign out", snap.user_id.clone(), Cmd::SignOut));
 }
 
