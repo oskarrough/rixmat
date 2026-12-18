@@ -243,7 +243,12 @@ fn member(s: &AppState, m: &Member, t: Colors) -> El {
             s,
             &id,
             &m.name,
-            m.avatar_url.as_deref(),
+            crate::profile::person_avatar(
+                s,
+                s.snap.active_room.as_deref().unwrap_or_default(),
+                &id,
+                m.avatar_url.as_deref(),
+            ),
             if t.compact() { 26.0 } else { 32.0 },
             Shape::Person,
             t,

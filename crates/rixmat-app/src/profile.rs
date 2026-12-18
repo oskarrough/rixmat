@@ -47,6 +47,22 @@ impl Card {
     }
 }
 
+/// The member record's picture, else the one this person's messages in `room` carry.
+pub(crate) fn person_avatar<'a>(
+    s: &'a AppState,
+    room: &str,
+    user: &str,
+    own: Option<&'a str>,
+) -> Option<&'a str> {
+    own.or_else(|| {
+        s.snap
+            .messages
+            .iter()
+            .find(|m| m.room_id == room && m.sender == user)
+            .and_then(|m| m.sender_avatar.as_deref())
+    })
+}
+
 pub(crate) fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<El> {
     let p = s.profile.as_ref().filter(|p| p.in_window(window))?;
     let me = p.user == s.snap.user_id;
@@ -62,7 +78,7 @@ pub(crate) fn popover(s: &AppState, window: Option<&str>, t: Colors) -> Option<E
             Role::Moderator => "Moderator",
             Role::Member => "Member",
         };
-        (m.name.as_str(), m.avatar_url.as_deref(), role)
+        (m.name.as_str(), person_avatar(s, &p.room, &p.user, m.avatar_url.as_deref()), role)
     } else {
         let m = s.snap.messages.iter().find(|m| m.room_id == p.room && m.sender == p.user)?;
         (sender_name(m), m.sender_avatar.as_deref(), "")
