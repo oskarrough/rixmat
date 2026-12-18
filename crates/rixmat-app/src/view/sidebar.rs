@@ -183,8 +183,16 @@ fn invite_card(inv: &rixmat_sdk::Invite, t: Colors) -> El {
         .radius(radius::SM)
         .fill(t.card)
         .border(1.0, t.card_border)
-        .child(text(inv.name.clone()).font(t.body()).color(t.text).truncate())
-        .child(text(inv.inviter.clone()).font(t.label()).color(t.text_secondary).truncate())
+        .min_w(0.0)
+        .child(
+            text(inv.name.clone())
+                .help_when_truncated(inv.name.clone())
+                .font(t.body())
+                .color(t.text)
+                .w_full()
+                .truncate(),
+        )
+        .child(text(inv.inviter.clone()).font(t.label()).color(t.text_secondary).w_full().truncate())
         .child(
             row()
                 .gap(6.0)
