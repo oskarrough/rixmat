@@ -132,19 +132,25 @@ fn tokens(edit: &TextEdit) -> Vec<(Trigger, std::ops::Range<usize>, &str)> {
 }
 
 /// How well `name` (or `user_id`) answers `query`: lower is better, `None` not at all.
+#[cfg(test)]
 fn rank(query: &str, name: &str, user_id: &str) -> Option<u8> {
-    let (q, name) = (query.to_lowercase(), name.to_lowercase());
-    let local = avatar::localpart(user_id).to_lowercase();
-    if name.starts_with(&q) {
+    rank_lower(&query.to_lowercase(), &name.to_lowercase(), user_id)
+}
+
+fn rank_lower(q: &str, name_lower: &str, user_id: &str) -> Option<u8> {
+    if name_lower.starts_with(q) {
         Some(0)
-    } else if name.split_whitespace().any(|w| w.starts_with(&q)) {
+    } else if name_lower.split_whitespace().any(|w| w.starts_with(q)) {
         Some(1)
-    } else if local.starts_with(&q) {
-        Some(2)
-    } else if name.contains(&q) || local.contains(&q) {
-        Some(3)
     } else {
-        None
+        let local = avatar::localpart(user_id).to_lowercase();
+        if local.starts_with(q) {
+            Some(2)
+        } else if name_lower.contains(q) || local.contains(q) {
+            Some(3)
+        } else {
+            None
+        }
     }
 }
 
@@ -181,33 +187,43 @@ impl AppState {
     /// The open room's members matching `query`, best first; `@room` too for those allowed.
     fn people(&self, query: &str) -> Vec<Candidate> {
         let me = self.snap.user_id.as_str();
-        let mut ranked: Vec<(u8, Candidate)> = self
+        let q = query.to_lowercase();
+        let mut ranked: Vec<(u8, String, Option<&rixmat_sdk::Member>)> = self
             .snap
             .details
             .members
             .iter()
             .filter(|m| m.user_id != me && !m.invited)
             .filter_map(|m| {
-                let rank = rank(query, &m.name, &m.user_id)?;
-                let name = if m.name.is_empty() { avatar::localpart(&m.user_id) } else { &m.name };
-                Some((
-                    rank,
+                let name_lower = m.name.to_lowercase();
+                let rank = rank_lower(&q, &name_lower, &m.user_id)?;
+                let sort_key = if name_lower.is_empty() {
+                    avatar::localpart(&m.user_id).to_lowercase()
+                } else {
+                    name_lower
+                };
+                Some((rank, sort_key, Some(m)))
+            })
+            .collect();
+        if self.snap.details.can_mention_room && "room".starts_with(&q) {
+            ranked.push((2, "room".into(), None));
+        }
+        ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        ranked
+            .into_iter()
+            .take(LIMIT)
+            .map(|(_, _, m)| match m {
+                Some(m) => {
+                    let name = if m.name.is_empty() { avatar::localpart(&m.user_id) } else { &m.name };
                     Candidate {
                         id: m.user_id.clone(),
                         name: name.to_owned(),
                         avatar_url: m.avatar_url.clone(),
-                    },
-                ))
+                    }
+                }
+                None => Candidate { id: ROOM.into(), name: "room".into(), avatar_url: None },
             })
-            .collect();
-        if self.snap.details.can_mention_room && "room".starts_with(&query.to_lowercase()) {
-            let room = Candidate { id: ROOM.into(), name: "room".into(), avatar_url: None };
-            ranked.push((2, room));
-        }
-        ranked.sort_by(|a, b| {
-            a.0.cmp(&b.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-        });
-        ranked.into_iter().take(LIMIT).map(|(_, c)| c).collect()
+            .collect()
     }
 
     /// Opens, narrows or closes the popover to follow what `field` now says.

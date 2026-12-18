@@ -35,36 +35,43 @@ pub const COMMANDS: &[Command] = &[
     Command { name: "gif", args: "search", about: "Find a GIF" },
 ];
 
-/// Every shortcode and its emoji: the aliases, then each table name with `_` for spaces.
-fn shortcodes() -> impl Iterator<Item = (String, &'static str)> {
-    let aliases = ALIASES.iter().map(|&(code, emoji)| (code.to_owned(), emoji));
-    aliases.chain(EMOJI.iter().map(|&(emoji, name)| (name.replace(' ', "_"), emoji)))
-}
-
 /// Emoji whose shortcode answers `query`: its start, then a word's start, then anywhere.
 pub fn search(query: &str, limit: usize) -> Vec<(String, &'static str)> {
     let q = query.to_lowercase();
-    let mut ranked: Vec<(u8, (String, &'static str))> = shortcodes()
-        .filter_map(|(code, emoji)| {
-            let rank = if code.starts_with(&q) {
-                0
-            } else if code.split('_').any(|w| w.starts_with(&q)) {
-                1
-            } else if code.contains(&q) {
-                2
-            } else {
-                return None;
-            };
-            Some((rank, (code, emoji)))
-        })
-        .collect();
-    ranked.sort_by_key(|(rank, _)| *rank);
-    let mut out: Vec<(String, &'static str)> = Vec::new();
-    for (_, (code, emoji)) in ranked {
+    let q_space = q.replace('_', " ");
+    let mut ranked: Vec<(u8, &'static str, &'static str, bool)> = Vec::new();
+    for &(code, emoji) in ALIASES {
+        let rank = if code.starts_with(&q) {
+            0
+        } else if code.split('_').any(|w| w.starts_with(&q)) {
+            1
+        } else if code.contains(&q) {
+            2
+        } else {
+            continue;
+        };
+        ranked.push((rank, code, emoji, false));
+    }
+    for &(emoji, name) in EMOJI {
+        let rank = if name.starts_with(&q_space) {
+            0
+        } else if name.split(' ').any(|w| w.starts_with(&q_space)) {
+            1
+        } else if name.contains(&q_space) {
+            2
+        } else {
+            continue;
+        };
+        ranked.push((rank, name, emoji, true));
+    }
+    ranked.sort_by_key(|(rank, _, _, _)| *rank);
+    let mut out: Vec<(String, &'static str)> = Vec::with_capacity(limit);
+    for (_, raw, emoji, has_spaces) in ranked {
         if out.len() == limit {
             break;
         }
         if !out.iter().any(|(_, e)| *e == emoji) {
+            let code = if has_spaces { raw.replace(' ', "_") } else { raw.to_owned() };
             out.push((code, emoji));
         }
     }
@@ -73,7 +80,11 @@ pub fn search(query: &str, limit: usize) -> Vec<(String, &'static str)> {
 
 fn exact(code: &str) -> Option<&'static str> {
     let code = code.to_lowercase();
-    shortcodes().find(|(c, _)| *c == code).map(|(_, emoji)| emoji)
+    if let Some(&(_, emoji)) = ALIASES.iter().find(|&&(c, _)| c == code) {
+        return Some(emoji);
+    }
+    let spaced = code.replace('_', " ");
+    EMOJI.iter().find(|&&(_, name)| name == spaced).map(|&(emoji, _)| emoji)
 }
 
 pub fn is_code_char(c: char) -> bool {

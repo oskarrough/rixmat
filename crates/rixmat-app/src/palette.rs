@@ -102,8 +102,12 @@ pub fn split_scope(query: &str) -> (Scope, &str) {
 /// How well `needle` matches `label`, higher is better; `None` when it doesn't. Case is ignored,
 /// and so is a leading `#` or `@` on the label. Whole match beats prefix beats a word start beats
 /// anywhere inside beats the letters in order.
+#[cfg(test)]
 pub fn score(needle: &str, label: &str) -> Option<i32> {
-    let needle = needle.to_lowercase();
+    score_lower(&needle.to_lowercase(), label)
+}
+
+fn score_lower(needle: &str, label: &str) -> Option<i32> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -112,10 +116,10 @@ pub fn score(needle: &str, label: &str) -> Option<i32> {
     if hay == needle {
         return Some(1000);
     }
-    if hay.starts_with(&needle) {
+    if hay.starts_with(needle) {
         return Some(800 + shorter);
     }
-    if let Some(at) = hay.find(&needle) {
+    if let Some(at) = hay.find(needle) {
         let word_start = hay[..at].ends_with([' ', ':', '-', '_', '.', '#', '@']);
         return Some(if word_start { 600 } else { 400 } + shorter);
     }
@@ -134,27 +138,34 @@ pub fn score(needle: &str, label: &str) -> Option<i32> {
     Some(200 - gaps.min(150) + shorter / 4)
 }
 
-pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
-    let mut out = Vec::new();
-    let space_name = |id: &str| snap.spaces.iter().find(|s| s.id == id).map(|s| s.name.clone());
-    for room in &snap.rooms {
-        let (group, hint) = if room.is_dm {
-            (Group::People, "Direct message".to_owned())
+fn room_item(snap: &Snapshot, room: &rixmat_sdk::Room) -> Item {
+    let (group, hint) = if room.is_dm {
+        (Group::People, "Direct message".to_owned())
+    } else {
+        let mut hint = String::new();
+        for id in &room.space_ids {
+            if let Some(space) = snap.spaces.iter().find(|s| &s.id == id) {
+                if !hint.is_empty() {
+                    hint.push_str(", ");
+                }
+                hint.push_str(&space.name);
+            }
+        }
+        (Group::Rooms, hint)
+    };
+    let hint = if room.unread > 0 {
+        if hint.is_empty() {
+            format!("{} new", room.unread)
         } else {
-            let spaces: Vec<String> = room.space_ids.iter().filter_map(|id| space_name(id)).collect();
-            (Group::Rooms, spaces.join(", "))
-        };
-        let hint = if room.unread > 0 { format!("{hint}  ·  {} new", room.unread) } else { hint };
-        out.push(item(
-            group,
-            room.name.clone(),
-            hint.trim_start_matches("  ·  ").to_owned(),
-            Cmd::Room(room.id.clone()),
-        ));
-    }
-    for space in &snap.spaces {
-        out.push(item(Group::Spaces, space.name.clone(), "Space", Cmd::Space(space.id.clone())));
-    }
+            format!("{hint}  ·  {} new", room.unread)
+        }
+    } else {
+        hint
+    };
+    item(group, room.name.clone(), hint, Cmd::Room(room.id.clone()))
+}
+
+fn action_candidates(snap: &Snapshot, active_theme: &ThemeDoc, out: &mut Vec<Item>) {
     out.push(item(
         Group::Actions,
         "Settings",
@@ -188,7 +199,6 @@ pub fn candidates(snap: &Snapshot, active_theme: &ThemeDoc) -> Vec<Item> {
     }
     out.push(item(Group::Actions, "Copy theme JSON", "Paste a theme here to import", Cmd::CopyTheme));
     out.push(item(Group::Actions, "Sign out", snap.user_id.clone(), Cmd::SignOut));
-    out
 }
 
 /// The rows to show for `query`, in order. A pasted theme comes first; bare text is grouped,
@@ -199,23 +209,62 @@ pub fn results(snap: &Snapshot, active_theme: &ThemeDoc, query: &str) -> Vec<Ite
         return vec![item(Group::Actions, label, "Pasted", Cmd::UseTheme(Box::new(doc)))];
     }
     let (scope, needle) = split_scope(query);
-    let mut scored: Vec<(i32, Item)> = candidates(snap, active_theme)
-        .into_iter()
-        .filter(|i| scope.admits(i.group))
-        .filter_map(|i| Some((score(needle, &i.label)?, i)))
-        .collect();
+    let needle = needle.to_lowercase();
+
+    enum Hit<'a> {
+        Room(&'a rixmat_sdk::Room),
+        Space(&'a rixmat_sdk::Space),
+        Action(Item),
+    }
+    let mut scored: Vec<(i32, Group, Hit<'_>)> = Vec::new();
+    if scope.admits(Group::Rooms) || scope.admits(Group::People) {
+        for room in &snap.rooms {
+            let group = if room.is_dm { Group::People } else { Group::Rooms };
+            if scope.admits(group)
+                && let Some(s) = score_lower(&needle, &room.name)
+            {
+                scored.push((s, group, Hit::Room(room)));
+            }
+        }
+    }
+    if scope.admits(Group::Spaces) {
+        for space in &snap.spaces {
+            if let Some(s) = score_lower(&needle, &space.name) {
+                scored.push((s, Group::Spaces, Hit::Space(space)));
+            }
+        }
+    }
+    if scope.admits(Group::Actions) {
+        let mut actions = Vec::with_capacity(16);
+        action_candidates(snap, active_theme, &mut actions);
+        for act in actions {
+            if let Some(s) = score_lower(&needle, &act.label) {
+                scored.push((s, Group::Actions, Hit::Action(act)));
+            }
+        }
+    }
+
+    let materialize = |hit: Hit<'_>| match hit {
+        Hit::Room(room) => room_item(snap, room),
+        Hit::Space(space) => item(Group::Spaces, space.name.clone(), "Space", Cmd::Space(space.id.clone())),
+        Hit::Action(act) => act,
+    };
+
     if scope == Scope::All {
-        scored.sort_by_key(|(s, i)| (i.group, -s));
-        let mut out: Vec<Item> = Vec::new();
-        for (_, i) in scored {
-            if out.iter().filter(|o| o.group == i.group).count() < PER_GROUP {
-                out.push(i);
+        scored.sort_by_key(|(s, g, _)| (*g, -s));
+        let mut counts = [0usize; 4];
+        let mut out = Vec::with_capacity(PER_GROUP * 4);
+        for (_, g, hit) in scored {
+            let slot = &mut counts[g as usize];
+            if *slot < PER_GROUP {
+                *slot += 1;
+                out.push(materialize(hit));
             }
         }
         out
     } else {
-        scored.sort_by_key(|(s, _)| -s);
-        scored.into_iter().map(|(_, i)| i).take(SCOPED).collect()
+        scored.sort_by_key(|(s, _, _)| -s);
+        scored.into_iter().take(SCOPED).map(|(_, _, hit)| materialize(hit)).collect()
     }
 }
 
