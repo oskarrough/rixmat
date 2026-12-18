@@ -65,6 +65,8 @@ pub(crate) struct AppState {
     pub(crate) presence: crate::presence::Presence,
     /// Where preferences are saved; `None` with fake data, so those runs leave no trace.
     pub(crate) prefs_path: Option<PathBuf>,
+    /// Last room opened in this account, reopened automatically on startup.
+    pub(crate) last_room: Option<String>,
     pub(crate) images: media::Images,
     pub(crate) viewers: HashMap<String, crate::viewer::Viewer>,
     pub(crate) links: link_preview::Links,
@@ -126,6 +128,7 @@ impl AppState {
             send_read_receipts: true,
             presence: crate::presence::Presence::default(),
             prefs_path: None,
+            last_room: None,
             images: media::Images::default(),
             viewers: HashMap::new(),
             links: link_preview::Links::default(),
@@ -149,6 +152,7 @@ impl AppState {
                 self.send_read_receipts = saved.read_receipts();
                 self.links.on = saved.link_previews.unwrap_or(true);
                 self.links.in_encrypted = saved.link_previews_encrypted.unwrap_or(false);
+                self.last_room = saved.last_room;
                 self.restore_debug();
             }
             Err(e) => self.error = Some(e),
@@ -164,6 +168,7 @@ impl AppState {
         let prefs = prefs::Prefs {
             link_previews: Some(self.links.on),
             link_previews_encrypted: Some(self.links.in_encrypted),
+            last_room: self.last_room.clone(),
             ..prefs::Prefs::new(
                 &self.theme,
                 &self.custom_themes,
@@ -308,6 +313,19 @@ impl AppState {
             swap_draft(&mut self.drafts, &mut self.draft, room_before, self.snap.active_room.as_ref());
             self.gif_draft_changed(Composer::Main);
             self.mention_draft_changed(mentions::Field::Main);
+            if let Some(id) = &self.snap.active_room
+                && self.last_room.as_deref() != Some(id.as_str())
+            {
+                self.last_room = Some(id.clone());
+                self.save_prefs();
+            }
+        }
+        if self.snap.auth == AuthState::SignedIn
+            && self.snap.active_room.is_none()
+            && let Some(id) = self.last_room.clone()
+            && self.snap.rooms.iter().any(|r| r.id == id)
+        {
+            self.backend.dispatch(Action::SelectRoom(id));
         }
         if self.snap.active_thread != thread_before {
             let next = self.snap.active_thread.as_ref();
@@ -363,6 +381,8 @@ impl AppState {
         self.notifier = notify::Notifier::default();
         self.presence = crate::presence::Presence::default();
         self.new_line_seen = None;
+        self.last_room = None;
+        self.save_prefs();
         self.popouts.drain(..).for_each(popout::Popout::close);
     }
 

@@ -31,6 +31,8 @@ pub struct Prefs {
     pub link_previews: Option<bool>,
     #[serde(default)]
     pub link_previews_encrypted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_room: Option<String>,
 }
 
 /// Saved under its old key, `features`, so existing files still load; serde skips the retired
@@ -62,6 +64,7 @@ impl Prefs {
             read_receipts: Some(read_receipts),
             link_previews: None,
             link_previews_encrypted: None,
+            last_room: None,
         }
     }
 
