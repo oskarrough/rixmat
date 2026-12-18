@@ -564,7 +564,7 @@ mod tests {
             assert!(edit.text.is_empty());
         }
         assert!(s.error.is_none() && !s.gifs.is_open() && !s.inviting && !s.nav_open);
-        assert!(!s.images_decoded("mxc://fake/avatar-oskar"), "decoded avatars go with the account");
+        assert!(!s.images_decoded("avatar:mxc://fake/avatar-oskar"), "decoded avatars go with the account");
     }
 
     #[test]

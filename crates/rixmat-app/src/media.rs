@@ -16,6 +16,10 @@ const MAX_H: f32 = 260.0;
 const PLACEHOLDER: (f32, f32) = (240.0, 135.0);
 
 /// Decoded images by mxc URL, so a frame doesn't rehash bytes it already decoded.
+/// Device pixels an avatar decodes to: the profile card's 56 pt at 2× with room to spare,
+/// and small enough that Rune keeps it on its lazy-mipmap path.
+const AVATAR_PX: f32 = 192.0;
+
 pub struct Images {
     cache: ImageCache,
     decoded: RefCell<HashMap<String, Image>>,
@@ -44,15 +48,32 @@ impl Images {
 
     /// The decoded image for `mxc_url`, starting the download or decode it still needs.
     pub(crate) fn get(&self, backend: &dyn Backend, mxc_url: &str) -> Result<Option<Image>, String> {
-        if let Some(image) = self.decoded.borrow().get(mxc_url) {
+        self.get_as(backend, mxc_url, mxc_url, |bytes| self.cache.load(bytes))
+    }
+
+    /// `mxc_url` decoded to at most `AVATAR_PX` square. A full-size photo shown small blanks
+    /// for a frame on the GPU when Rune swaps in its mipmaps, and holds megabytes for nothing.
+    pub(crate) fn avatar(&self, backend: &dyn Backend, mxc_url: &str) -> Result<Option<Image>, String> {
+        let key = format!("avatar:{mxc_url}");
+        self.get_as(backend, mxc_url, &key, |bytes| self.cache.load_scaled(bytes, AVATAR_PX, 1.0))
+    }
+
+    fn get_as(
+        &self,
+        backend: &dyn Backend,
+        mxc_url: &str,
+        key: &str,
+        load: impl FnOnce(Arc<[u8]>) -> Image,
+    ) -> Result<Option<Image>, String> {
+        if let Some(image) = self.decoded.borrow().get(key) {
             return Ok(Some(image.clone()));
         }
         match backend.media(mxc_url) {
             Media::Loading => Ok(None),
             Media::Failed(e) => Err(e),
             Media::Ready(bytes) => {
-                let image = self.cache.load(bytes);
-                self.decoded.borrow_mut().insert(mxc_url.to_owned(), image.clone());
+                let image = load(bytes);
+                self.decoded.borrow_mut().insert(key.to_owned(), image.clone());
                 Ok(Some(image))
             }
         }
@@ -221,6 +242,35 @@ fn hh_mm(t: LocalTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Serves one large photo for every mxc URL.
+    struct Photo(Arc<[u8]>);
+
+    impl Backend for Photo {
+        fn snapshot(&self) -> rixmat_sdk::Snapshot {
+            rixmat_sdk::Snapshot::default()
+        }
+        fn dispatch(&mut self, _: rixmat_sdk::Action) {}
+        fn can_dispatch(&self, _: usize) -> bool {
+            true
+        }
+        fn media(&self, _: &str) -> Media {
+            Media::Ready(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn avatars_decode_small_so_the_gpu_never_swaps_their_mipmaps() {
+        let photo = Photo(crate::fake_gif::sample(0, 800, 800).into());
+        let images = Images::default();
+        let avatar = images.avatar(&photo, "mxc://x/big").unwrap().unwrap();
+        let [w, h] = avatar.wait().unwrap();
+        assert!(w <= AVATAR_PX as u32 && h <= AVATAR_PX as u32, "decoded {w}x{h}");
+        let full = images.get(&photo, "mxc://x/big").unwrap().unwrap();
+        assert_eq!(full.wait(), Ok([800, 800]), "the viewer still gets the original");
+        let again = images.avatar(&photo, "mxc://x/big").unwrap().unwrap();
+        assert_eq!(again.id(), avatar.id(), "one decode per avatar, kept across frames");
+    }
 
     #[test]
     fn only_https_links_open() {

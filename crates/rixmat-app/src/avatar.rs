@@ -83,7 +83,7 @@ pub fn avatar(
         .size(size, size)
         .radius(radius)
         .fill(bg);
-    let image = mxc.and_then(|url| s.images.get(s.backend.as_ref(), url).ok().flatten());
+    let image = mxc.and_then(|url| s.images.avatar(s.backend.as_ref(), url).ok().flatten());
     match image {
         Some(image) if image.error().is_none() => base.pixels_fit(image.pixels(), SurfaceFit::Fill),
         _ => base
