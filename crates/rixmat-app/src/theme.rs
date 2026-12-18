@@ -493,11 +493,11 @@ impl Colors {
     }
 
     pub fn room_py(self) -> f32 {
-        self.sp(4)
+        self.sp(2)
     }
 
     pub fn list_gap(self) -> f32 {
-        self.sp(2)
+        self.sp(1)
     }
 
     pub fn sidebar_pad(self) -> f32 {

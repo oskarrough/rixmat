@@ -73,8 +73,7 @@ pub(crate) fn message_row(
     let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
     let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
     let width = if t.compact() { 22.0 } else { 28.0 } * scale;
-    let (top, bottom) =
-        (if grouped { t.message_py() / 2.0 } else { t.feed_gap() / 2.0 }, t.message_py() / 2.0);
+    let (top, bottom) = (if grouped { t.message_py() / 2.0 } else { t.sp(5) }, t.message_py() / 2.0);
     let line = t.body().line_px() + 2.0;
     let gutter = if grouped {
         let time = TextStyle { size: t.label().size - 2.0, ..t.label() };
