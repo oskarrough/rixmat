@@ -6,7 +6,10 @@ use crate::state::AppState;
 use crate::{menus, theme::Colors, theme::contrast};
 use rixmat_sdk::{Action, Room};
 use rune::tok::radius;
-use rune::{Color, Cursor, El, ScrollSpec, col, el, row, spacer, text};
+use rune::{Color, Cursor, El, GrowthSpec, ScrollSpec, col, edge, el, row, spacer, text};
+use std::rc::Rc;
+
+const INSTANT_GROWTH: GrowthSpec = GrowthSpec { spring: rune::GROWTH, edge: edge::NO_MASK };
 
 pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
     let accent = t.accent;
@@ -50,37 +53,37 @@ pub(super) fn space_rail(s: &AppState, t: Colors) -> El {
     rail
 }
 
-pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
-    let mut list = col().w_full().gap(t.list_gap());
+enum SidebarRow {
+    InvitesHeading,
+    Invite { key: String, idx: usize },
+    FavouritesHeading,
+    RoomsHeader { header_top: bool },
+    CreateForm,
+    LowPriorityHeading,
+    Room { key: String, id: String },
+    LeaveConfirm { key: String, id: String },
+}
 
+impl SidebarRow {
+    fn key(&self) -> &str {
+        match self {
+            Self::InvitesHeading => "invites-heading",
+            Self::Invite { key, .. } | Self::Room { key, .. } | Self::LeaveConfirm { key, .. } => key,
+            Self::FavouritesHeading => "favourites-heading",
+            Self::RoomsHeader { .. } => "rooms-header",
+            Self::CreateForm => "create-form",
+            Self::LowPriorityHeading => "low-priority-heading",
+        }
+    }
+}
+
+pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
+    let mut rows = Vec::with_capacity(s.snap.rooms.len() + s.snap.invites.len() + 6);
     let show_invites = !s.snap.invites.is_empty();
     if show_invites {
-        list = list.child(text("Invites").font(t.label()).color(t.text_secondary));
-        for inv in &s.snap.invites {
-            let accept_id = inv.room_id.clone();
-            let decline_id = inv.room_id.clone();
-            list = list.child(
-                col()
-                    .key(format!("inv-{}", inv.room_id))
-                    .w_full()
-                    .padding(8.0)
-                    .gap(6.0)
-                    .radius(radius::SM)
-                    .fill(t.card)
-                    .border(1.0, t.card_border)
-                    .child(text(inv.name.clone()).font(t.body()).color(t.text).truncate())
-                    .child(text(inv.inviter.clone()).font(t.label()).color(t.text_secondary).truncate())
-                    .child(
-                        row()
-                            .gap(6.0)
-                            .child(pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t).on_press(
-                                move |s: &mut AppState| s.dispatch(Action::AcceptInvite(accept_id.clone())),
-                            ))
-                            .child(pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t).on_press(
-                                move |s: &mut AppState| s.dispatch(Action::DeclineInvite(decline_id.clone())),
-                            )),
-                    ),
-            );
+        rows.push(SidebarRow::InvitesHeading);
+        for (idx, inv) in s.snap.invites.iter().enumerate() {
+            rows.push(SidebarRow::Invite { key: format!("inv-{}", inv.room_id), idx });
         }
     }
 
@@ -88,35 +91,72 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
     let (favourites, rest): (Vec<&Room>, Vec<&Room>) = visible.into_iter().partition(|room| room.favourite);
     let (low, rooms): (Vec<&Room>, Vec<&Room>) = rest.into_iter().partition(|room| room.low_priority);
     if !favourites.is_empty() {
-        list =
-            list.child(text("Favourites").key("favourites-heading").font(t.label()).color(t.text_secondary));
-        list = append_rooms(list, s, &favourites, t);
+        rows.push(SidebarRow::FavouritesHeading);
+        push_rooms(&mut rows, s, &favourites);
     }
-    let rooms_header = row()
-        .key("rooms-header")
-        .w_full()
-        .center_y()
-        .child(text("Rooms").font(t.label()).color(t.text_secondary))
-        .child(spacer())
-        .child(
-            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
-                .h(22.0)
-                .px(8.0)
-                .help(if s.creating { "Cancel" } else { "New room, space or direct message" })
-                .on_press(|s: &mut AppState| s.creating = !s.creating),
-        );
     let header_top = show_invites || !favourites.is_empty();
-    list = list.child(if header_top { rooms_header.pt(10.0) } else { rooms_header });
+    rows.push(SidebarRow::RoomsHeader { header_top });
     if s.creating {
-        list = list.child(create_form(s, t));
+        rows.push(SidebarRow::CreateForm);
     }
-    list = append_rooms(list, s, &rooms, t);
+    push_rooms(&mut rows, s, &rooms);
     if !low.is_empty() {
-        list = list.child(
-            text("Low priority").key("low-priority-heading").font(t.label()).color(t.text_secondary).pt(10.0),
-        );
-        list = append_rooms(list, s, &low, t);
+        rows.push(SidebarRow::LowPriorityHeading);
+        push_rooms(&mut rows, s, &low);
     }
+
+    let count = rows.len();
+    let rows = Rc::new(rows);
+    let key_rows = Rc::clone(&rows);
+    let est = 28.0 + t.room_py() * 2.0;
+    let list = col()
+        .key("room-list")
+        .w_full()
+        .gap(t.list_gap())
+        .growth(INSTANT_GROWTH)
+        .virtual_overscan(0.5, 0.25)
+        .virtual_rows_key_with(
+            count,
+            est,
+            move |_s: &AppState, i, emit| emit(key_rows[i].key()),
+            move |s: &AppState, i| match &rows[i] {
+                SidebarRow::InvitesHeading => text("Invites").font(t.label()).color(t.text_secondary),
+                SidebarRow::Invite { idx, .. } => match s.snap.invites.get(*idx) {
+                    Some(inv) => invite_card(inv, t),
+                    None => el(),
+                },
+                SidebarRow::FavouritesHeading => {
+                    text("Favourites").key("favourites-heading").font(t.label()).color(t.text_secondary)
+                }
+                SidebarRow::RoomsHeader { header_top } => {
+                    let h = row()
+                        .key("rooms-header")
+                        .w_full()
+                        .center_y()
+                        .child(text("Rooms").font(t.label()).color(t.text_secondary))
+                        .child(spacer())
+                        .child(
+                            pill_btn("new-toggle", if s.creating { "×" } else { "+" }, s.creating, t)
+                                .h(22.0)
+                                .px(8.0)
+                                .help(if s.creating { "Cancel" } else { "New room, space or direct message" })
+                                .on_press(|s: &mut AppState| s.creating = !s.creating),
+                        );
+                    if *header_top { h.pt(10.0) } else { h }
+                }
+                SidebarRow::CreateForm => create_form(s, t),
+                SidebarRow::LowPriorityHeading => text("Low priority")
+                    .key("low-priority-heading")
+                    .font(t.label())
+                    .color(t.text_secondary)
+                    .pt(10.0),
+                SidebarRow::Room { id, .. } => match s.snap.rooms.iter().find(|r| r.id == *id) {
+                    Some(room) => room_row(s, room, t),
+                    None => el(),
+                },
+                SidebarRow::LeaveConfirm { id, .. } => members::leave_confirm(id, "menu", t),
+            },
+        );
 
     col()
         .key("room-sidebar")
@@ -129,14 +169,45 @@ pub(super) fn room_sidebar(s: &AppState, t: Colors) -> El {
         .child(list)
 }
 
-fn append_rooms(mut list: El, s: &AppState, rooms: &[&Room], t: Colors) -> El {
+fn push_rooms(rows: &mut Vec<SidebarRow>, s: &AppState, rooms: &[&Room]) {
     for room in rooms {
-        list = list.child(room_row(s, room, t));
+        rows.push(SidebarRow::Room { key: format!("room-{}", room.id), id: room.id.clone() });
         if s.leave_menu.as_ref() == Some(&room.id) {
-            list = list.child(members::leave_confirm(&room.id, "menu", t));
+            rows.push(SidebarRow::LeaveConfirm {
+                key: format!("leave-confirm-menu-{}", room.id),
+                id: room.id.clone(),
+            });
         }
     }
-    list
+}
+
+fn invite_card(inv: &rixmat_sdk::Invite, t: Colors) -> El {
+    let accept_id = inv.room_id.clone();
+    let decline_id = inv.room_id.clone();
+    col()
+        .key(format!("inv-{}", inv.room_id))
+        .w_full()
+        .padding(8.0)
+        .gap(6.0)
+        .radius(radius::SM)
+        .fill(t.card)
+        .border(1.0, t.card_border)
+        .child(text(inv.name.clone()).font(t.body()).color(t.text).truncate())
+        .child(text(inv.inviter.clone()).font(t.label()).color(t.text_secondary).truncate())
+        .child(
+            row()
+                .gap(6.0)
+                .child(
+                    pill_btn(&format!("accept-{}", inv.room_id), "Join", true, t).on_press(
+                        move |s: &mut AppState| s.dispatch(Action::AcceptInvite(accept_id.clone())),
+                    ),
+                )
+                .child(
+                    pill_btn(&format!("decline-{}", inv.room_id), "Skip", false, t).on_press(
+                        move |s: &mut AppState| s.dispatch(Action::DeclineInvite(decline_id.clone())),
+                    ),
+                ),
+        )
 }
 
 fn room_row(s: &AppState, room: &Room, t: Colors) -> El {

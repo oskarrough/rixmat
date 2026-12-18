@@ -6,16 +6,34 @@ use super::timeline::{message_row, sender_name};
 use crate::state::AppState;
 use crate::theme::Colors;
 use rixmat_sdk::Message;
-use rune::{El, LocalTime, SelectedText, TextSelection, TextStyle, col, el, row, text};
+use rune::{El, GrowthSpec, LocalTime, SelectedText, TextSelection, TextStyle, col, edge, el, row, text};
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// How far apart two messages from one sender can be and still share a header.
 const RUN_MS: u64 = 5 * 60_000;
 
+const INSTANT_GROWTH: GrowthSpec = GrowthSpec { spring: rune::GROWTH, edge: edge::NO_MASK };
+
+enum FeedItem {
+    Day { day: i64, key: String },
+    New,
+    Msg { id: String, key: String, grouped: bool },
+}
+
+impl FeedItem {
+    fn key(&self) -> &str {
+        match self {
+            Self::Day { key, .. } | Self::Msg { key, .. } => key,
+            Self::New => "new-line",
+        }
+    }
+}
+
 /// `messages` in order, with `new_before` the first unread one when the line should show.
 pub(crate) fn feed(
-    s: &AppState,
+    _s: &AppState,
     messages: &[&Message],
     in_thread: bool,
     window: Option<&str>,
@@ -24,31 +42,56 @@ pub(crate) fn feed(
 ) -> El {
     let today = now_ms().map(local_day);
     let names = messages.iter().map(|m| (m.id.clone(), sender_name(m).to_owned())).collect();
-    let mut list = col().w_full().selection_group(true).selection_copy(transcript(names));
-    let mut prev: Option<&Message> = None;
+    let mut items = Vec::with_capacity(messages.len() + 4);
+    let mut prev: Option<(&Message, Option<i64>)> = None;
     let mut last_day = None;
     for &m in messages {
         let day = m.timestamp_ms.map(local_day);
         if let Some(day) = day.filter(|d| last_day != Some(*d)) {
-            list = list.child(day_line(day, today, t));
+            items.push(FeedItem::Day { day, key: format!("day-{day}") });
             last_day = Some(day);
         }
         let new = new_before == Some(m.id.as_str());
         if new {
-            list = list.child(new_line(t));
+            items.push(FeedItem::New);
         }
-        let grouped = !new && prev.is_some_and(|p| continues(p, m));
-        list = list.child(message_row(s, m, grouped, in_thread, window, t));
-        prev = Some(m);
+        let grouped = !new && prev.is_some_and(|(p, pday)| continues(p, pday, m, day));
+        items.push(FeedItem::Msg { key: format!("msg-{}", m.id), id: m.id.clone(), grouped });
+        prev = Some((m, day));
     }
-    list
+    let count = items.len();
+    let items = Rc::new(items);
+    let key_items = Rc::clone(&items);
+    let window = window.map(str::to_owned);
+    let est = if t.compact() { 40.0 } else { 52.0 };
+    col()
+        .key(if in_thread { "thread-rows" } else { "feed-rows" })
+        .w_full()
+        .growth(INSTANT_GROWTH)
+        .selection_group(true)
+        .selection_copy(transcript(names))
+        .virtual_selection_skip_eager(true)
+        .virtual_overscan(0.5, 0.25)
+        .virtual_rows_key_with(
+            count,
+            est,
+            move |_s: &AppState, i, emit| emit(key_items[i].key()),
+            move |s: &AppState, i| match &items[i] {
+                FeedItem::Day { day, .. } => day_line(*day, today, t),
+                FeedItem::New => new_line(t),
+                FeedItem::Msg { id, grouped, .. } => match s.snap.messages.iter().find(|m| m.id == *id) {
+                    Some(m) => message_row(s, m, *grouped, in_thread, window.as_deref(), t),
+                    None => el().key(format!("msg-{id}")),
+                },
+            },
+        )
 }
 
 /// `m` belongs under `prev`'s header: same sender, same day, a few minutes on.
-fn continues(prev: &Message, m: &Message) -> bool {
-    match (prev.timestamp_ms, m.timestamp_ms) {
-        (Some(a), Some(b)) => {
-            prev.sender == m.sender && b >= a && b - a <= RUN_MS && local_day(a) == local_day(b)
+fn continues(prev: &Message, prev_day: Option<i64>, m: &Message, day: Option<i64>) -> bool {
+    match (prev.timestamp_ms, m.timestamp_ms, prev_day, day) {
+        (Some(a), Some(b), Some(da), Some(db)) => {
+            prev.sender == m.sender && b >= a && b - a <= RUN_MS && da == db
         }
         _ => false,
     }
@@ -176,10 +219,13 @@ mod tests {
 
     #[test]
     fn a_run_is_one_sender_within_five_minutes() {
-        assert!(continues(&msg("@a", 0), &msg("@a", 5)));
-        assert!(!continues(&msg("@a", 0), &msg("@a", 6)));
-        assert!(!continues(&msg("@a", 0), &msg("@b", 1)));
-        assert!(!continues(&Message { sender: "@a".into(), ..Default::default() }, &msg("@a", 0)));
+        let same = |a: &Message, b: &Message| {
+            continues(a, a.timestamp_ms.map(local_day), b, b.timestamp_ms.map(local_day))
+        };
+        assert!(same(&msg("@a", 0), &msg("@a", 5)));
+        assert!(!same(&msg("@a", 0), &msg("@a", 6)));
+        assert!(!same(&msg("@a", 0), &msg("@b", 1)));
+        assert!(!same(&Message { sender: "@a".into(), ..Default::default() }, &msg("@a", 0)));
     }
 
     #[test]
