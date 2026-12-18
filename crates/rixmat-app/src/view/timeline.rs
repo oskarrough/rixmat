@@ -44,7 +44,7 @@ pub(crate) fn message_row(
         } else {
             204.0
         })
-        .gap(8.0)
+        .gap(t.sp(4))
         .center_y()
         .child(
             profile.clone().trigger(
@@ -82,13 +82,13 @@ pub(crate) fn message_row(
             .font(time)
             .color(t.text_secondary)
             .group_opacity(0.0, 1.0)
-            .pin(Some(6.0), Some(top + (line - time.line_px()) / 2.0), None, None)
+            .pin(Some(t.sp(3)), Some(top + (line - time.line_px()) / 2.0), None, None)
             .w(width)
             .align(Align::Center)
     } else {
         let face =
             avatar::avatar(s, &m.sender, sender_name, m.sender_avatar.as_deref(), width, Shape::Person, t);
-        profile.clickable(face).pin(Some(6.0), Some(top), None, None)
+        profile.clickable(face).pin(Some(t.sp(3)), Some(top), None, None)
     };
     let mut card = col()
         .key(format!("msg-{}", m.id))
@@ -96,8 +96,8 @@ pub(crate) fn message_row(
         .gap(t.message_gap() / 2.0)
         .pt(top)
         .pb(bottom)
-        .pl(6.0 + width + if t.compact() { 8.0 } else { 10.0 })
-        .pr(6.0)
+        .pl(t.sp(3) + width + t.sp(4))
+        .pr(t.sp(3))
         .radius(radius::SM)
         .hover_fill(t.step(0.8))
         .hover_group()
@@ -161,7 +161,7 @@ pub(crate) fn message_row(
         card = card.child(
             el().key(format!("raw-{}", m.id))
                 .w_full()
-                .padding(10.0)
+                .padding(t.sp(5))
                 .radius(radius::SM)
                 .fill(t.bg)
                 .border(1.0, t.card_border)
@@ -189,9 +189,7 @@ pub(super) fn timeline_pane(s: &AppState, compact: bool, lines: usize, t: Colors
     let title = s.snap.active_room_info().map(|r| r.name.clone()).unwrap_or_else(|| "No room".into());
 
     let new_line = s.snap.first_unread.as_deref().filter(|id| s.new_line_seen.as_deref() != Some(id));
-    let feed = feed(s, &s.snap.timeline_messages(), false, None, new_line, t)
-        .px(t.feed_pad() - 6.0)
-        .py(t.feed_pad() - 4.0);
+    let feed = feed(s, &s.snap.timeline_messages(), false, None, new_line, t).px(t.sp(4)).py(t.sp(5));
 
     let input =
         composer_input(&s.draft, "draft-input", "Message", format!("Message {title}  ·  /gif to search"), t)

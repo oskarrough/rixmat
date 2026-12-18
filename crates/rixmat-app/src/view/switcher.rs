@@ -53,8 +53,8 @@ pub(super) fn trigger(s: &AppState, t: Colors) -> El {
             .iter()
             .any(|sp| Some(sp.id.as_str()) != s.snap.active_space.as_deref() && alert(s, Some(&sp.id)));
     pressable("space-switcher", name, Look::Ghost, t)
-        .px(4.0)
-        .gap(8.0)
+        .px(t.sp(4))
+        .gap(t.sp(4))
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -76,8 +76,8 @@ pub(crate) fn popover(s: &AppState, t: Colors) -> Option<El> {
     let close = |s: &mut AppState| s.switcher_open = false;
     let item = |key: String, label: &str, selected: bool, lead: El, alerting: bool| {
         row_btn(&key, label, selected, t)
-            .py(5.0)
-            .gap(8.0)
+            .py(t.sp(3))
+            .gap(t.sp(4))
             .child(lead)
             .child(text(label.to_owned()).font(t.body()).color(t.text).grow(1.0).shrink().truncate())
             .children(alerting.then(|| dot(format!("{key}-unread"), t)))
@@ -86,7 +86,7 @@ pub(crate) fn popover(s: &AppState, t: Colors) -> Option<El> {
         .key("switcher-menu")
         .role("menu")
         .w(248.0)
-        .padding(4.0)
+        .padding(t.sp(2))
         .gap(1.0)
         .radius(radius::MD)
         .fill(t.card)
@@ -138,7 +138,7 @@ pub(crate) fn popover(s: &AppState, t: Colors) -> Option<El> {
     let my_avatar =
         avatar::avatar(s, &s.snap.user_id, &me, s.snap.user_avatar.as_deref(), 20.0, Shape::Person, t);
     Some(
-        menu.child(hairline(t.card_border).my(4.0)).child(
+        menu.child(hairline(t.card_border).my(t.sp(2))).child(
             item("settings-open".into(), &me, false, my_avatar, false)
                 .label("Settings")
                 .help(format!("Settings · {}", s.snap.user_id))

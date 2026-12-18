@@ -118,14 +118,14 @@ pub(super) fn room_sidebar(s: &AppState, compact: bool, t: Colors) -> El {
                                 }
                             }),
                         );
-                    if *header_top { h.pt(10.0) } else { h }
+                    if *header_top { h.pt(t.sp(5)) } else { h }
                 }
                 SidebarRow::CreateForm => create_form(s, t),
                 SidebarRow::LowPriorityHeading => text("Low priority")
                     .key("low-priority-heading")
                     .font(t.label())
                     .color(t.text_secondary)
-                    .pt(10.0),
+                    .pt(t.sp(5)),
                 SidebarRow::Room { id, .. } => match s.snap.rooms.iter().find(|r| r.id == *id) {
                     Some(room) => room_row(s, room, t),
                     None => el(),
@@ -140,7 +140,7 @@ pub(super) fn room_sidebar(s: &AppState, compact: bool, t: Colors) -> El {
         .h_full()
         .min_h(0.0)
         .padding(t.sidebar_pad())
-        .gap(8.0)
+        .gap(t.sp(4))
         .scroll(ScrollSpec { stick_bottom: false })
         .child(sidebar_head(s, compact, t))
         .child(list)
@@ -148,11 +148,11 @@ pub(super) fn room_sidebar(s: &AppState, compact: bool, t: Colors) -> El {
 
 /// The space switcher and search; in a narrow window also the way back to the room.
 fn sidebar_head(s: &AppState, compact: bool, t: Colors) -> El {
-    let mut top = row().key("sidebar-head").w_full().gap(4.0).center_y().child(switcher::trigger(s, t));
+    let mut top = row().key("sidebar-head").w_full().gap(t.sp(2)).center_y().child(switcher::trigger(s, t));
     if compact {
         top = top.child(super::nav_toggle(s, t));
     }
-    col().w_full().gap(8.0).pb(4.0).child(top).child(
+    col().w_full().gap(t.sp(4)).pb(t.sp(2)).child(top).child(
         search_button("palette-open", "Search", crate::palette::shortcut_label(), t)
             .w_full()
             .help("Jump to a room, person or action")
@@ -178,8 +178,8 @@ fn invite_card(inv: &rixmat_sdk::Invite, t: Colors) -> El {
     col()
         .key(format!("inv-{}", inv.room_id))
         .w_full()
-        .padding(8.0)
-        .gap(6.0)
+        .padding(t.sp(4))
+        .gap(t.sp(3))
         .radius(radius::SM)
         .fill(t.card)
         .border(1.0, t.card_border)
@@ -195,7 +195,7 @@ fn invite_card(inv: &rixmat_sdk::Invite, t: Colors) -> El {
         .child(text(inv.inviter.clone()).font(t.label()).color(t.text_secondary).w_full().truncate())
         .child(
             row()
-                .gap(6.0)
+                .gap(t.sp(3))
                 .child(
                     button(&format!("accept-{}", inv.room_id), "Join", Look::Primary, t).on_press(
                         move |s: &mut AppState| s.dispatch(Action::AcceptInvite(accept_id.clone())),
@@ -220,9 +220,9 @@ fn room_row(s: &AppState, room: &Room, t: Colors) -> El {
         .focusable(true)
         .cursor(Cursor::Pointer)
         .w_full()
-        .px(10.0)
+        .px(t.sp(4))
         .py(t.room_py())
-        .gap(8.0)
+        .gap(t.sp(4))
         .center_y()
         .radius(radius::SM)
         .fill(if selected { accent.alpha(0.18) } else { Color::TRANSPARENT })
@@ -254,8 +254,8 @@ fn room_row(s: &AppState, room: &Room, t: Colors) -> El {
             let ink = if contrast(t.bg, t.danger) >= contrast(t.text, t.danger) { t.bg } else { t.text };
             r = r.child(
                 el().key(format!("mentions-{}", room.id))
-                    .px(6.0)
-                    .py(2.0)
+                    .px(t.sp(3))
+                    .py(t.sp(1))
                     .radius(9.0)
                     .fill(t.danger)
                     .child(text(format!("@{n}")).font(t.label()).color(ink)),
@@ -264,8 +264,8 @@ fn room_row(s: &AppState, room: &Room, t: Colors) -> El {
         Some(room_prefs::Badge::Unread(n)) => {
             r = r.child(
                 el().key(format!("room-badge-{}", room.id))
-                    .px(6.0)
-                    .py(2.0)
+                    .px(t.sp(3))
+                    .py(t.sp(1))
                     .radius(9.0)
                     .fill(accent)
                     .child(text(n.to_string()).font(t.label()).color(t.on_accent)),
@@ -404,8 +404,8 @@ fn suggestions(s: &AppState, t: Colors) -> Vec<El> {
             col()
                 .key(format!("dm-{id}"))
                 .w_full()
-                .px(6.0)
-                .py(4.0)
+                .px(t.sp(3))
+                .py(t.sp(2))
                 .radius(radius::SM)
                 .hover_fill(t.hover)
                 .role("button")

@@ -19,7 +19,7 @@ static POPOUT: Icon = Icon {
 
 pub(super) fn room_header(s: &AppState, title: String, compact: bool, t: Colors) -> El {
     let room = s.snap.active_room_info();
-    let mut left = row().gap(8.0).center_y().shrink().min_w(0.0);
+    let mut left = row().gap(t.sp(4)).center_y().shrink().min_w(0.0);
     if compact {
         left = left.child(super::nav_toggle(s, t));
     }
@@ -34,7 +34,7 @@ pub(super) fn room_header(s: &AppState, title: String, compact: bool, t: Colors)
             t,
         ));
     }
-    let mut name = row().w_full().gap(6.0).center_y().child(
+    let mut name = row().w_full().gap(t.sp(3)).center_y().child(
         text(title.clone()).help_when_truncated(title).font(t.title()).color(t.text).shrink().truncate(),
     );
     if room.is_some_and(|r| r.encrypted) {
@@ -64,9 +64,9 @@ pub(super) fn room_header(s: &AppState, title: String, compact: bool, t: Colors)
         .key("room-header")
         .w_full()
         .min_h(46.0)
-        .py(4.0)
-        .px(12.0)
-        .gap(4.0)
+        .py(t.sp(2))
+        .px(t.sp(5))
+        .gap(t.sp(2))
         .center_y()
         .child(left.grow(1.0).child(title));
     if let Some(room) = room {

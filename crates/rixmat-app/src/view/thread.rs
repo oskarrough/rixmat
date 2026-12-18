@@ -13,13 +13,12 @@ use rune::{El, KeyEvent, ScrollSpec, Tx, col, hairline, row, spacer, text};
 /// The open thread: a 300-point column beside the room, or in the room's place when `beside`
 /// doesn't fit, with a Back button where Close was.
 pub(super) fn thread_pane(s: &AppState, beside: bool, lines: usize, t: Colors) -> El {
-    let feed =
-        feed(s, &s.snap.thread_messages(), true, None, None, t).px(t.feed_pad() - 8.0).py(t.feed_pad() - 6.0);
+    let feed = feed(s, &s.snap.thread_messages(), true, None, None, t).px(t.sp(4)).py(t.sp(5));
     let close = |label: &str| {
         button("close-thread", label, Look::Ghost, t)
             .on_press(|s: &mut AppState| s.dispatch(Action::OpenThread(None)))
     };
-    let mut header = row().w_full().h(42.0).px(14.0).center_y().gap(6.0);
+    let mut header = row().w_full().h(42.0).px(t.sp(5)).center_y().gap(t.sp(3));
     if !beside {
         header = header.child(close("← Back").help("Back to the room"));
     }

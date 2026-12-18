@@ -470,32 +470,38 @@ impl Colors {
         TextStyle { size: style.size * k, ..style }
     }
 
+    /// The one spacing scale, steps 1–6: 2, 4, 6, 8, 12, 16 pt, a step tighter in Compact,
+    /// growing with the text size.
+    pub fn sp(self, step: usize) -> f32 {
+        const COMFORTABLE: [f32; 7] = [0.0, 2.0, 4.0, 6.0, 8.0, 12.0, 16.0];
+        const COMPACT: [f32; 7] = [0.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0];
+        let scale = if self.compact() { COMPACT } else { COMFORTABLE };
+        scale.get(step).or(scale.last()).copied().unwrap_or(0.0) * self.text_size as f32
+            / BASE_TEXT_SIZE as f32
+    }
+
     pub fn message_py(self) -> f32 {
-        if self.compact() { 2.0 } else { 4.0 }
+        self.sp(2)
     }
 
     pub fn message_gap(self) -> f32 {
-        if self.compact() { 2.0 } else { 4.0 }
+        self.sp(2)
     }
 
     pub fn feed_gap(self) -> f32 {
-        if self.compact() { 6.0 } else { 10.0 }
-    }
-
-    pub fn feed_pad(self) -> f32 {
-        if self.compact() { 10.0 } else { 16.0 }
+        self.sp(4)
     }
 
     pub fn room_py(self) -> f32 {
-        if self.compact() { 5.0 } else { 8.0 }
+        self.sp(4)
     }
 
     pub fn list_gap(self) -> f32 {
-        if self.compact() { 2.0 } else { 4.0 }
+        self.sp(2)
     }
 
     pub fn sidebar_pad(self) -> f32 {
-        if self.compact() { 8.0 } else { 12.0 }
+        self.sp(5)
     }
 }
 

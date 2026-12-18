@@ -171,9 +171,8 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         return col().w_full().h_full().fill(t.bg).center().child(text("Closed").color(t.text_secondary));
     };
     let (messages, _) = s.popout_messages(key);
-    let feed = feed(s, &messages, p.target.thread_root().is_some(), Some(key), None, t)
-        .px(t.feed_pad() - 8.0)
-        .py(t.feed_pad() - 6.0);
+    let feed =
+        feed(s, &messages, p.target.thread_root().is_some(), Some(key), None, t).px(t.sp(4)).py(t.sp(5));
 
     let send_key = key.to_owned();
     let submit_key = key.to_owned();
