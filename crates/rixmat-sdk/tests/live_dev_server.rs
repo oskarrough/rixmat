@@ -696,7 +696,8 @@ fn an_invite_never_loads_members() {
     let mut alice = User::sign_in("alice");
     // A world-readable room is one the SDK would ask the members of while only invited.
     let room = runtime.block_on(async {
-        let bob = matrix_sdk::Client::builder().homeserver_url("http://127.0.0.1:6167").build().await.unwrap();
+        let bob =
+            matrix_sdk::Client::builder().homeserver_url("http://127.0.0.1:6167").build().await.unwrap();
         bob.matrix_auth().login_username("bob", "secret123").send().await.unwrap();
         let mut request = Request::new();
         request.invite = vec![user_id!("@alice:localhost").to_owned()];

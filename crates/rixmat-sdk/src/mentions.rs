@@ -136,9 +136,7 @@ pub fn linked_body(body: &str, formatted: &str) -> String {
         let named = rest.find(bare).filter(|_| !bare.is_empty());
         let written = links(rest).into_iter().find(|l| l.user_id == user_id);
         let (at, len) = match (written, named) {
-            (Some(l), named) if named.is_none_or(|at| at >= l.range.start) => {
-                (l.range.start, l.range.len())
-            }
+            (Some(l), named) if named.is_none_or(|at| at >= l.range.start) => (l.range.start, l.range.len()),
             (_, Some(mut at)) => {
                 let mut len = bare.len();
                 if rest[..at].ends_with('@') {

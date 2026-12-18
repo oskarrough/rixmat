@@ -327,7 +327,7 @@ impl Views {
                 let user = UserId::parse(user_id.trim()).context("Enter a Matrix ID like @user:server")?;
                 anyhow::ensure!(client.user_id() != Some(user.as_ref()), "Choose someone else to message");
                 // m.direct can still point at a room that has become a group.
-                for room in client.get_dm_rooms(&user).into_iter().filter(|r| r.state() == RoomState::Joined) {
+                for room in client.get_dm_rooms(&user).filter(|r| r.state() == RoomState::Joined) {
                     let members = room.members(RoomMemberships::ACTIVE).await?;
                     if members.len() == 2 && members.iter().any(|m| m.user_id() == user) {
                         let _ = tx.send(Update::Direct(room.room_id().to_string()));
