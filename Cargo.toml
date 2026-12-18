@@ -12,7 +12,7 @@ edition = "2024"
 
 [workspace.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa", default-features = false, features = ["markdown"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa", default-features = false, features = ["markdown", "syntax"] }
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "adbf9107d950adb48d37ef40153ec8e918a2b6fa" }
 rixmat-sdk = { path = "crates/rixmat-sdk" }
 rixmat-obs = { path = "crates/rixmat-obs" }

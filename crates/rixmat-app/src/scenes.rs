@@ -60,6 +60,8 @@ pub(crate) const SCENES: &[Scene] = &[
     }),
     ("feed", |s| feed_scene(s, false)),
     ("feed-paper", |s| feed_scene(s, true)),
+    ("code", |s| code_scene(s, false)),
+    ("code-paper", |s| code_scene(s, true)),
     ("typing", |s| typing_scene(s, false)),
     ("typing-paper", |s| typing_scene(s, true)),
     ("shortcodes", |s| shortcode_scene(s, false)),
@@ -275,6 +277,33 @@ fn shortcode_scene(s: &mut AppState, paper: bool) {
 fn viewer(s: &mut AppState) {
     s.dispatch(Action::OpenThread(None));
     s.open_image(None, "m5");
+}
+
+/// Fenced code blocks across Rust, diff, and plain text.
+fn code_scene(s: &mut AppState, paper: bool) {
+    if paper {
+        s.theme = theme::preset("Paper Light").unwrap_or_default();
+    }
+    s.dispatch(Action::OpenThread(None));
+    let Some(room_id) = s.snap.active_room.clone() else { return };
+    let body = concat!(
+        "Here is the small fix:\n\n",
+        "```rust\n",
+        "// Keep plain fences uncoloured\n",
+        "fn greet(name: &str) -> String {\n",
+        "    let count = 3;\n",
+        "    format!(\"hi {name} x{count}\")\n",
+        "}\n",
+        "```\n\n",
+        "```diff\n",
+        "-features = [\"markdown\"]\n",
+        "+features = [\"markdown\", \"syntax\"]\n",
+        "```\n\n",
+        "```\n",
+        "plain output without a tag\n",
+        "```",
+    );
+    s.dispatch(Action::SendMessage { room_id, body: body.into(), thread_root: None });
 }
 
 /// #scratch, unencrypted, with a YouTube card and an article card, the first one hovered.

@@ -243,4 +243,20 @@ mod tests {
         assert_eq!(fit((100.0, 1000.0)), (26.0, 260.0));
         assert_eq!(fit((40.0, 30.0)), (40.0, 30.0));
     }
+
+    #[test]
+    fn builtin_highlighter_colours_known_languages_only() {
+        use rune_kit::syntax::{Highlighter, Paint, Syntax, known};
+
+        assert!(known("rust"));
+        assert!(known("ts"));
+        assert!(!known("text"));
+        let hl = Highlighter::builtin();
+        let spans = hl.highlight(Some("rust"), "// hi\nfn main() { let x = 1; }");
+        assert!(spans.iter().any(|(_, p)| *p == Paint::Kind(Syntax::Comment)));
+        assert!(spans.iter().any(|(_, p)| *p == Paint::Kind(Syntax::Keyword)));
+        assert!(spans.iter().any(|(_, p)| *p == Paint::Kind(Syntax::Number)));
+        assert!(hl.highlight(None, "fn main() {}").is_empty());
+        assert!(hl.highlight(Some("plain"), "fn main() {}").is_empty());
+    }
 }
