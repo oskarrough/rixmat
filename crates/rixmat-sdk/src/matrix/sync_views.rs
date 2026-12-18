@@ -733,13 +733,43 @@ impl Views {
                             break;
                         }
                     }
-                    update = room_updates.recv() => {
-                        if matches!(update, Err(RecvError::Closed)) {
-                            break;
+                    update = room_updates.recv() => match update {
+                        Ok(update) => {
+                            if !update.joined.values().any(|u| !u.account_data.is_empty()) {
+                                continue;
+                            }
                         }
-                    }
+                        Err(RecvError::Lagged(_)) => {}
+                        Err(RecvError::Closed) => break,
+                    },
                     () = refresh.notified() => {}
                 }
+                let defaults = [
+                    [
+                        notification_mode(
+                            settings
+                                .get_default_room_notification_mode(IsEncrypted::No, IsOneToOne::No)
+                                .await,
+                        ),
+                        notification_mode(
+                            settings
+                                .get_default_room_notification_mode(IsEncrypted::No, IsOneToOne::Yes)
+                                .await,
+                        ),
+                    ],
+                    [
+                        notification_mode(
+                            settings
+                                .get_default_room_notification_mode(IsEncrypted::Yes, IsOneToOne::No)
+                                .await,
+                        ),
+                        notification_mode(
+                            settings
+                                .get_default_room_notification_mode(IsEncrypted::Yes, IsOneToOne::Yes)
+                                .await,
+                        ),
+                    ],
+                ];
                 let mut rooms = Vec::new();
                 let mut invites = Vec::new();
                 for item in &items {
@@ -762,25 +792,23 @@ impl Views {
                             match settings.get_user_defined_room_notification_mode(room.room_id()).await {
                                 Some(mode) => notification_mode(mode),
                                 None => {
-                                    let default = settings
-                                        .get_default_room_notification_mode(
-                                            IsEncrypted::from(encrypted),
-                                            IsOneToOne::from(room.active_members_count() == 2),
-                                        )
-                                        .await;
-                                    notification_mode(default)
+                                    defaults[usize::from(encrypted)]
+                                        [usize::from(room.active_members_count() == 2)]
                                 }
                             };
+                        let unread = u32::try_from(room.num_unread_messages()).unwrap_or(u32::MAX);
+                        let mentions = u32::try_from(room.num_unread_mentions()).unwrap_or(u32::MAX);
+                        let preview = if unread > 0 || mentions > 0 { preview(room).await } else { None };
                         rooms.push(Room {
                             id,
                             space_ids: Vec::new(),
                             name,
                             avatar_url,
-                            unread: u32::try_from(room.num_unread_messages()).unwrap_or(u32::MAX),
+                            unread,
                             encrypted,
                             is_dm,
-                            mentions: u32::try_from(room.num_unread_mentions()).unwrap_or(u32::MAX),
-                            preview: preview(room).await,
+                            mentions,
+                            preview,
                             notification_mode,
                             favourite: room.is_favourite(),
                             low_priority: room.is_low_priority(),
@@ -831,8 +859,28 @@ impl Views {
                 if !tx.publish((spaces, parents)) {
                     break;
                 }
-                if let Err(RecvError::Closed) = changes.recv().await {
-                    break;
+                loop {
+                    match changes.recv().await {
+                        Ok(update) => {
+                            let relevant = !update.left.is_empty()
+                                || update.joined.values().any(|u| {
+                                    let (matrix_sdk::sync::State::Before(s)
+                                    | matrix_sdk::sync::State::After(s)) = &u.state;
+                                    !s.is_empty()
+                                        || u.timeline.events.iter().any(|e| {
+                                            matches!(
+                                                e.kind.event_type().as_deref(),
+                                                Some("m.space.child" | "m.space.parent" | "m.room.name")
+                                            )
+                                        })
+                                });
+                            if relevant {
+                                break;
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => break,
+                        Err(RecvError::Closed) => return,
+                    }
                 }
                 // Coalesce a burst of sync updates into one rebuild.
                 tokio::time::sleep(Duration::from_millis(300)).await;
