@@ -107,7 +107,7 @@ pub(crate) fn poll(s: &mut AppState, clock: f64, tx: &mut Tx) -> bool {
     }
     match player.state() {
         PlayerState::Failed(e) => {
-            s.error = Some(failure(e).into());
+            s.error = Some(failure(&e).into());
             s.playback = None;
         }
         PlayerState::Playing | PlayerState::Loading => {

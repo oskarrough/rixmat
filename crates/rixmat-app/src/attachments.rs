@@ -176,6 +176,7 @@ impl Draft<'_> {
                 .on_press(move |s: &mut AppState, tx: &mut Tx| {
                     let session = s.files.session;
                     let key = key.clone();
+                    let window = window.clone();
                     let options = FileDialogOptions { title: "Attach files".into(), ..Default::default() };
                     tx.open_files(options, move |s: &mut AppState, result, tx| {
                         if s.files.session != session {
@@ -307,7 +308,7 @@ impl AppState {
         self.snap.max_upload_size.unwrap_or(100_000_000)
     }
 
-    fn stage_paths(&mut self, key: &str, paths: &[PathBuf]) {
+    pub(crate) fn stage_paths(&mut self, key: &str, paths: &[PathBuf]) {
         let limit = self.upload_limit();
         let jobs: Vec<_> = paths
             .iter()
