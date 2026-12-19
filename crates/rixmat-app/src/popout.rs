@@ -83,7 +83,7 @@ impl AppState {
         self.popouts.push(Popout { key, target, draft: TextEdit::default(), handle });
     }
 
-    fn popout(&self, key: &str) -> Option<&Popout> {
+    pub(crate) fn popout(&self, key: &str) -> Option<&Popout> {
         self.popouts.iter().find(|p| p.key == key)
     }
 
@@ -227,26 +227,12 @@ pub fn window(s: &AppState, key: &str, dark: bool, lines: usize) -> El {
         .children(crate::view::widgets::error_bar(s, t))
         .child(
             col()
-                .key("popout-wrap")
+                .key("popout-scroll")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(
-                    col()
-                        .key("popout-scroll")
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .scroll(ScrollSpec { stick_bottom: true })
-                        .child(feed),
-                )
-                .children(
-                    p.target
-                        .thread_root()
-                        .is_none()
-                        .then(|| crate::view::presence::typing_line(s, Some(p.target.room_id()), t))
-                        .flatten(),
-                ),
+                .scroll(ScrollSpec { stick_bottom: true })
+                .child(feed),
         )
         .child(hairline(t.card_border))
         .children(crate::reply_edit::strip(s, key, "popout-composer", t))

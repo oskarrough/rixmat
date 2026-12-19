@@ -51,14 +51,16 @@ pub(crate) fn composer(s: &AppState, draft: Draft<'_>, input: El, lines: usize, 
                 .children(draft.attach(s, t))
                 .child(auto_grow(input, 1, lines).key(format!("{key}-scroll")).min_w(0.0)),
         );
-    row()
+    // The typing strip takes the place of the row's top padding, so it's always there and
+    // nothing moves when someone starts or stops typing.
+    col()
         .key(key.to_owned())
         .w_full()
         .padding(t.sp(5))
-        .gap(t.sp(4))
-        .items_end()
-        .child(frame)
-        .child(send.h(COMPOSER_H).px(14.0))
+        .pt(t.sp(2))
+        .gap(t.sp(2))
+        .child(super::presence::typing_strip(s, draft, t))
+        .child(row().w_full().gap(t.sp(4)).items_end().child(frame).child(send.h(COMPOSER_H).px(14.0)))
 }
 
 #[cfg(test)]

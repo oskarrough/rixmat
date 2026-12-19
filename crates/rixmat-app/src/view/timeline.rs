@@ -71,8 +71,7 @@ pub(crate) fn message_row(
         .children((pinned && !grouped).then(|| super::pins::glyph(m, t)))
         .children(send_status(m, t));
     let menu = menus::MessageMenu::new(m, in_thread, window, reactions::add_key(m, in_thread));
-    let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
-    let width = if t.compact() { 22.0 } else { 28.0 } * scale;
+    let width = avatar_w(t);
     let (top, bottom) = (if grouped { t.message_py() / 2.0 } else { t.sp(5) }, t.message_py() / 2.0);
     let line = t.body().line_px() + 2.0;
     let gutter = if grouped {
@@ -95,7 +94,7 @@ pub(crate) fn message_row(
         .gap(t.message_gap() / 2.0)
         .pt(top)
         .pb(bottom)
-        .pl(t.sp(3) + width + t.sp(4))
+        .pl(text_inset(t))
         .pr(t.sp(3))
         .radius(radius::SM)
         .hover_fill(t.step(0.8))
@@ -170,6 +169,21 @@ pub(crate) fn message_row(
     card
 }
 
+fn avatar_w(t: Colors) -> f32 {
+    let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
+    if t.compact() {
+        22.0
+    } else {
+        28.0
+    }
+    *scale
+}
+
+/// Where a message's text starts inside its row, past the avatar gutter.
+pub(crate) fn text_inset(t: Colors) -> f32 {
+    t.sp(3) + avatar_w(t) + t.sp(4)
+}
+
 /// "Sending…" or "Not sent" beside our own message until the server has it.
 fn send_status(m: &Message, t: Colors) -> Option<El> {
     let (label, color) = match (&m.failed, m.pending) {
@@ -240,20 +254,12 @@ pub(super) fn timeline_pane(s: &AppState, compact: bool, lines: usize, t: Colors
 
     pane.child(
         col()
-            .key("feed-wrap")
+            .key("feed-scroll")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
-            .child(
-                col()
-                    .key("feed-scroll")
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .scroll(ScrollSpec { stick_bottom: true })
-                    .child(feed),
-            )
-            .children(super::presence::typing_line(s, s.snap.active_room.as_deref(), t)),
+            .scroll(ScrollSpec { stick_bottom: true })
+            .child(feed),
     )
     .child(hairline(t.card_border))
     .children(reply_edit::strip(s, &surface, "composer", t))

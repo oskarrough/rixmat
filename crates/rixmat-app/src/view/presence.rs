@@ -1,11 +1,12 @@
-//! Presence next to messages: the quiet typing line above a composer and the tiny
+//! Presence next to messages: the quiet typing strip above a composer and the tiny
 //! avatars of who has read a message.
 
+use super::timeline::text_inset;
+use crate::attachments::Draft;
 use crate::avatar::{self, Shape};
 use crate::state::AppState;
 use crate::theme::{BASE_TEXT_SIZE, Colors};
 use rixmat_sdk::{Message, Person};
-use rune::tok::radius;
 use rune::{El, row, text};
 
 /// Avatars shown under a message before a `+N` stands in for the rest.
@@ -16,21 +17,24 @@ fn person_name(person: &Person) -> &str {
     if name.is_empty() { avatar::localpart(&person.user_id) } else { name }
 }
 
-/// A quiet line over the timeline's bottom edge, just above the composer, so typing
-/// appears without moving anything.
-pub(crate) fn typing_line(s: &AppState, room_id: Option<&str>, t: Colors) -> Option<El> {
+/// The slim line above a composer saying who is typing, empty when nobody is. It's always
+/// laid out so the feed and composer never shift, and its text lines up with message text.
+/// Matrix typing is per room, so a thread's strip stays empty.
+pub(crate) fn typing_strip(s: &AppState, draft: Draft<'_>, t: Colors) -> El {
+    let room_id = match draft {
+        Draft::Room => s.snap.active_room.as_deref(),
+        Draft::Thread => None,
+        Draft::Popout(key) => {
+            s.popout(key).filter(|p| p.target.thread_root().is_none()).map(|p| p.target.room_id())
+        }
+    };
     let people = room_id.and_then(|id| s.snap.typing.get(id)).map_or(&[][..], Vec::as_slice);
-    let label = typing_label(people)?;
-    Some(
-        row()
-            .key("typing-line")
-            .pin(Some(8.0), None, None, Some(4.0))
-            .h(t.label().line_px())
-            .px(8.0)
-            .items_center()
-            .radius(radius::SM)
-            .fill(t.bg)
-            .child(text(label).key("typing-line-text").font(t.label()).color(t.text_secondary).truncate()),
+    let key = draft.row();
+    let inset = (t.sp(4) + text_inset(t) - t.sp(5)).max(0.0);
+    row().key(format!("{key}-typing")).w_full().h(t.label().line_px()).pl(inset).items_center().children(
+        typing_label(people).map(|label| {
+            text(label).key(format!("{key}-typing-text")).font(t.label()).color(t.text_secondary).truncate()
+        }),
     )
 }
 
@@ -113,11 +117,12 @@ mod tests {
     }
 
     #[test]
-    fn typing_line_overlays_the_timeline_without_moving_the_composer() {
+    fn typing_strip_is_always_reserved_and_never_covers_the_feed() {
         let quiet = rt();
-        assert!(quiet.find("typing-line").is_none());
-        let composer = rect(&quiet, "composer").unwrap();
+        let composer = rect(&quiet, "composer-frame").unwrap();
         let feed = rect(&quiet, "feed-scroll").unwrap();
+        let strip = rect(&quiet, "composer-typing").unwrap();
+        assert!(quiet.find("composer-typing-text").is_none());
 
         let mut state = AppState::default();
         state.dispatch(rixmat_sdk::Action::OpenThread(None));
@@ -127,12 +132,13 @@ mod tests {
         );
         let mut talking = Runtime::new(state, view, (1100.0, 720.0), Env::new(true, 2.0));
         talking.frame(0.0);
-        let line = rect(&talking, "typing-line").unwrap();
-        assert!(line[1] + line[3] <= composer[1] + 0.5, "typing sits above the composer");
-        assert!(line[1] >= feed[1] && line[1] + line[3] <= feed[1] + feed[3] + 0.5, "over the feed edge");
-        assert_eq!(rect(&talking, "composer").unwrap()[1], composer[1], "no space jump");
+        let line = rect(&talking, "composer-typing").unwrap();
+        assert_eq!(line, strip, "the strip doesn't move");
+        assert!(line[1] >= feed[1] + feed[3] - 0.5, "below the feed, not over it");
+        assert!(line[1] + line[3] <= composer[1] + 0.5, "above the composer");
+        assert_eq!(rect(&talking, "composer-frame").unwrap()[1], composer[1], "no space jump");
         assert_eq!(rect(&talking, "feed-scroll").unwrap()[3], feed[3]);
-        let label = talking.elements().into_iter().find(|e| e.key.as_deref() == Some("typing-line-text"));
+        let label = talking.elements().into_iter().find(|e| e.key.as_deref() == Some("composer-typing-text"));
         assert_eq!(label.unwrap().text.as_deref(), Some("Maya and Alex are typing…"));
     }
 
