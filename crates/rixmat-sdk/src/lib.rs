@@ -5,10 +5,12 @@ pub mod directory;
 pub mod gif;
 mod matrix;
 pub mod mentions;
+mod pending;
 mod preview;
 mod rooms;
 pub use directory::{Directory, DirectoryQuery, PublicRoom, RoomAddress};
 pub use matrix::MatrixBackend;
+pub use pending::Pending;
 pub use preview::{LinkPreview, Preview};
 pub use rooms::{Member, Role, RoomDetails};
 
@@ -100,6 +102,15 @@ pub struct Invite {
     pub room_id: String,
     pub name: String,
     pub inviter: String,
+}
+
+/// A room the user asked to join or create that the server hasn't confirmed yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRoom {
+    /// The room ID, address or name it was asked for by; unique among pending rooms.
+    pub key: String,
+    pub name: String,
+    pub status: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,6 +244,8 @@ pub struct Snapshot {
     pub active_space: Option<String>,
     pub rooms: Vec<Room>,
     pub invites: Vec<Invite>,
+    /// Rooms on their way in: joins and creations the server hasn't confirmed.
+    pub pending_rooms: Vec<PendingRoom>,
     pub active_room: Option<String>,
     pub details: RoomDetails,
     pub popout_details: HashMap<String, RoomDetails>,
@@ -497,6 +510,9 @@ impl std::fmt::Debug for Action {
 pub trait Backend {
     fn snapshot(&self) -> Snapshot;
     fn dispatch(&mut self, action: Action);
+    /// Takes in whatever the server answered since the last look; the fake delivers held
+    /// answers here, the live backend needs nothing.
+    fn catch_up(&mut self) {}
     /// Whether a batch fits without losing actions to a full queue.
     fn can_dispatch(&self, _count: usize) -> bool {
         true
@@ -524,6 +540,9 @@ const FAKE_AVATAR_DESIGN: &[u8] = include_bytes!("../assets/avatar-design.png");
 
 pub struct FakeBackend {
     state: Snapshot,
+    /// With `held`, server calls wait here until the test answers them.
+    server: Option<FakeServer>,
+    pending: Pending,
     details: HashMap<String, RoomDetails>,
     next_msg: u64,
     media: HashMap<String, Arc<[u8]>>,
@@ -566,6 +585,7 @@ impl FakeBackend {
                 name: "#rune-ui".into(),
                 inviter: "Alex Rivera".into(),
             }],
+            pending_rooms: Vec::new(),
             active_room: Some("r-general".into()),
             details: RoomDetails::default(),
             popout_details: HashMap::new(),
@@ -703,7 +723,7 @@ impl FakeBackend {
                 author: None,
             }),
         ]);
-        Self { details: rooms::samples(), state, next_msg: 10, media, previews }
+        Self { details: rooms::samples(), state, server: None, pending: Pending::default(), next_msg: 10, media, previews }
     }
 }
 
@@ -745,7 +765,36 @@ fn fake_event_json(m: &Message) -> String {
     .unwrap_or_default()
 }
 
+/// The fake's slow server: calls queue until `answer` lets them through.
+#[derive(Clone, Default)]
+pub struct FakeServer(Arc<std::sync::Mutex<FakeCalls>>);
+
+#[derive(Default)]
+struct FakeCalls {
+    waiting: Vec<(Action, u64)>,
+    answered: Vec<(Action, u64, Option<String>)>,
+}
+
+impl FakeServer {
+    /// Answers every waiting call: applied, or failed with `error`.
+    pub fn answer(&self, error: Option<&str>) {
+        let mut calls = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waiting = std::mem::take(&mut calls.waiting);
+        calls.answered.extend(waiting.into_iter().map(|(a, t)| (a, t, error.map(str::to_owned))));
+    }
+
+    pub fn waiting(&self) -> usize {
+        self.0.lock().map_or(0, |c| c.waiting.len())
+    }
+}
+
 impl FakeBackend {
+    /// A fake whose server calls wait for `FakeServer::answer`, to prove the UI doesn't.
+    pub fn held() -> (Self, FakeServer) {
+        let server = FakeServer::default();
+        (Self { server: Some(server.clone()), ..Self::new() }, server)
+    }
+
     /// Pretends another of the user's devices asked to verify this one.
     pub fn incoming_verification(&mut self, sender: &str) {
         self.state.verify =
@@ -857,6 +906,7 @@ impl Backend for FakeBackend {
                 m.raw_json = Some(fake_event_json(m));
             }
         }
+        self.pending.overlay(&mut state);
         state
     }
 
@@ -895,6 +945,43 @@ impl Backend for FakeBackend {
     }
 
     fn dispatch(&mut self, action: Action) {
+        if let Some(server) = &self.server {
+            let shown = self.snapshot();
+            if let Some(ticket) = self.pending.begin(&action, &shown) {
+                let mut calls = server.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                calls.waiting.push((action, ticket));
+                return;
+            }
+        }
+        self.apply(action);
+        self.pending.prune(&self.state);
+    }
+
+    fn catch_up(&mut self) {
+        let Some(server) = &self.server else { return };
+        let answered = {
+            let mut calls = server.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut calls.answered)
+        };
+        for (action, ticket, error) in answered {
+            match error {
+                Some(e) => {
+                    self.pending.failed(ticket);
+                    self.state.last_error = Some(e);
+                }
+                None => {
+                    self.apply(action);
+                    self.pending.succeeded(ticket);
+                }
+            }
+        }
+        self.pending.prune(&self.state);
+    }
+}
+
+impl FakeBackend {
+    /// What the fake server does with an action, at once.
+    fn apply(&mut self, action: Action) {
         match action {
             Action::SignIn { .. } | Action::SignInPassword { .. } => *self = Self::new(),
             Action::CancelSignIn | Action::SignOut => self.state = Snapshot::default(),
@@ -981,7 +1068,7 @@ impl Backend for FakeBackend {
             Action::SendEmote { room_id, body, thread_root, in_reply_to } => {
                 let reply_to = in_reply_to.and_then(|id| self.quote(&id));
                 let before = self.state.messages.len();
-                self.dispatch(Action::SendMessage { room_id, body, thread_root });
+                self.apply(Action::SendMessage { room_id, body, thread_root });
                 if self.state.messages.len() > before
                     && let Some(sent) = self.state.messages.last_mut()
                 {
@@ -1075,7 +1162,7 @@ impl Backend for FakeBackend {
                     return;
                 };
                 let before = self.state.messages.len();
-                self.dispatch(Action::SendMessage { room_id, body, thread_root });
+                self.apply(Action::SendMessage { room_id, body, thread_root });
                 if self.state.messages.len() > before
                     && let Some(sent) = self.state.messages.last_mut()
                 {

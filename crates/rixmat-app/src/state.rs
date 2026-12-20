@@ -310,6 +310,7 @@ impl AppState {
         let before = account(&self.snap).map(str::to_owned);
         let room_before = self.snap.active_room.take();
         let thread_before = self.snap.active_thread.clone();
+        self.backend.catch_up();
         self.snap = self.backend.snapshot();
         if matches!(self.snap.auth, AuthState::PasswordOnly(_)) {
             self.signin.use_password = true;

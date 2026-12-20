@@ -8,6 +8,7 @@ mod details;
 mod pins;
 
 use super::media::MediaStore;
+use crate::pending::{self, Pending};
 use crate::{
     Action, Clip, Invite, Message, MessageKind, NotificationMode, Person, Reaction, ReplyTo, Room, Snapshot,
     Space, excerpt, mentions,
@@ -58,8 +59,9 @@ use matrix_sdk_ui::{
 };
 use std::{
     collections::{HashMap, VecDeque},
+    cell::Cell,
     pin::pin,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -171,6 +173,9 @@ pub(super) struct Views {
     parents: HashMap<String, Vec<String>>,
     /// Failed sends already reported in `last_error`.
     reported: std::collections::HashSet<String>,
+    pending: Arc<Mutex<Pending>>,
+    /// The intent of the action being dispatched; the call it spawns settles it.
+    ticket: Cell<Option<u64>>,
 }
 
 impl Views {
@@ -178,6 +183,7 @@ impl Views {
         client: Client,
         room_list: Arc<RoomListService>,
         media: Arc<MediaStore>,
+        pending: Arc<Mutex<Pending>>,
         state: &Snapshot,
     ) -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -214,6 +220,8 @@ impl Views {
             media,
             parents: HashMap::new(),
             reported: std::collections::HashSet::new(),
+            pending,
+            ticket: Cell::new(None),
         };
         let profile_client = views.client.clone();
         let profile_tx = views.tx.clone();
@@ -286,7 +294,16 @@ impl Views {
         }
     }
 
-    pub(super) async fn dispatch(&mut self, action: Action, state: &mut Snapshot) {
+    pub(super) async fn dispatch(&mut self, action: Action, ticket: Option<u64>, state: &mut Snapshot) {
+        self.ticket.set(ticket);
+        self.act(action, state).await;
+        // Nothing went to the server, so nothing will confirm the change.
+        if let Some(ticket) = self.ticket.take() {
+            pending::lock(&self.pending).failed(ticket);
+        }
+    }
+
+    async fn act(&mut self, action: Action, state: &mut Snapshot) {
         match action {
             Action::SetDebugInspector(on) => {
                 state.debug_inspector = on;
@@ -647,8 +664,14 @@ impl Views {
     {
         let tx = self.tx.clone();
         let fut = op(self.client.clone(), tx.clone());
+        let (pending, ticket) = (self.pending.clone(), self.ticket.take());
         tokio::spawn(async move {
-            if let Err(e) = fut.await {
+            let result = fut.await;
+            if let Some(ticket) = ticket {
+                let mut pending = pending::lock(&pending);
+                if result.is_ok() { pending.succeeded(ticket) } else { pending.failed(ticket) }
+            }
+            if let Err(e) = result {
                 tracing::error!(cat = "matrix", op = "action", msg = "action failed");
                 let _ = tx.send(Update::Failed(format!("{e:#}")));
             }

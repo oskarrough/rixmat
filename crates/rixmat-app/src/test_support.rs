@@ -114,6 +114,9 @@ impl Backend for Recording {
         self.actions.lock().map(|mut log| log.push(action.clone())).ok();
         self.inner.dispatch(action);
     }
+    fn catch_up(&mut self) {
+        self.inner.catch_up();
+    }
     fn can_dispatch(&self, count: usize) -> bool {
         self.inner.can_dispatch(count)
     }

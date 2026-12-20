@@ -171,12 +171,7 @@ pub(crate) fn message_row(
 
 fn avatar_w(t: Colors) -> f32 {
     let scale = f32::from(t.text_size) / f32::from(BASE_TEXT_SIZE);
-    if t.compact() {
-        22.0
-    } else {
-        28.0
-    }
-    *scale
+    (if t.compact() { 22.0 } else { 28.0 }) * scale
 }
 
 /// Where a message's text starts inside its row, past the avatar gutter.

@@ -21,6 +21,7 @@ enum SidebarRow {
     RoomsHeader { header_top: bool },
     CreateForm,
     LowPriorityHeading,
+    Pending { key: String, idx: usize },
     Room { key: String, id: String },
     LeaveConfirm { key: String, id: String },
 }
@@ -29,7 +30,10 @@ impl SidebarRow {
     fn key(&self) -> &str {
         match self {
             Self::InvitesHeading => "invites-heading",
-            Self::Invite { key, .. } | Self::Room { key, .. } | Self::LeaveConfirm { key, .. } => key,
+            Self::Invite { key, .. }
+            | Self::Pending { key, .. }
+            | Self::Room { key, .. }
+            | Self::LeaveConfirm { key, .. } => key,
             Self::FavouritesHeading => "favourites-heading",
             Self::RoomsHeader { .. } => "rooms-header",
             Self::CreateForm => "create-form",
@@ -59,6 +63,9 @@ pub(super) fn room_sidebar(s: &AppState, compact: bool, t: Colors) -> El {
     rows.push(SidebarRow::RoomsHeader { header_top });
     if s.creating {
         rows.push(SidebarRow::CreateForm);
+    }
+    for (idx, room) in s.snap.pending_rooms.iter().enumerate() {
+        rows.push(SidebarRow::Pending { key: format!("pending-{}", room.key), idx });
     }
     push_rooms(&mut rows, s, &rooms);
     if !low.is_empty() {
@@ -126,6 +133,10 @@ pub(super) fn room_sidebar(s: &AppState, compact: bool, t: Colors) -> El {
                     .font(t.label())
                     .color(t.text_secondary)
                     .pt(t.sp(5)),
+                SidebarRow::Pending { idx, .. } => match s.snap.pending_rooms.get(*idx) {
+                    Some(room) => pending_row(s, room, t),
+                    None => el(),
+                },
                 SidebarRow::Room { id, .. } => match s.snap.rooms.iter().find(|r| r.id == *id) {
                     Some(room) => room_row(s, room, t),
                     None => el(),
@@ -207,6 +218,21 @@ fn invite_card(inv: &rixmat_sdk::Invite, t: Colors) -> El {
                     ),
                 ),
         )
+}
+
+/// A room the server hasn't confirmed yet: its name, dimmed, and what it's waiting on.
+fn pending_row(s: &AppState, room: &rixmat_sdk::PendingRoom, t: Colors) -> El {
+    row()
+        .key(format!("pending-{}", room.key))
+        .w_full()
+        .px(t.sp(4))
+        .py(t.room_py())
+        .gap(t.sp(4))
+        .center_y()
+        .opacity(0.6)
+        .child(avatar::avatar(s, &room.key, &room.name, None, 28.0, Shape::Room, t))
+        .child(text(room.name.clone()).font(t.body()).color(t.text).grow(1.0).truncate())
+        .child(text(room.status).font(t.label()).color(t.text_secondary))
 }
 
 fn room_row(s: &AppState, room: &Room, t: Colors) -> El {
@@ -436,6 +462,7 @@ mod tests {
         rt.click("accept-r-rune");
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-rune"));
         assert!(rt.state.snap.invites.is_empty());
+        assert!(rt.state.snap.pending_rooms.is_empty());
 
         pick_space(&mut rt, Some("s-arbe"));
         rt.click("room-r-general");
@@ -514,5 +541,51 @@ mod tests {
         rt.click("start-dm");
         assert!(rt.state.snap.last_error.is_some());
         assert!(rt.find("error-bar").is_some());
+    }
+
+    /// The fake's server holds every call, so anything that shows did so without it.
+    fn held_rt() -> (rune::Runtime<crate::state::AppState>, rixmat_sdk::FakeServer) {
+        let (fake, server) = rixmat_sdk::FakeBackend::held();
+        let state = crate::state::AppState::new(Box::new(fake));
+        let mut rt = rune::Runtime::new(state, crate::view::view, (1100.0, 720.0), rune::Env::new(true, 2.0));
+        rt.frame(0.0);
+        (rt, server)
+    }
+
+    #[test]
+    fn skip_hides_the_invite_before_the_server_answers() {
+        let (mut rt, server) = held_rt();
+        rt.click("decline-r-rune");
+        assert_eq!(server.waiting(), 1);
+        assert!(rect(&rt, "inv-r-rune").is_none(), "gone in the same frame");
+        server.answer(None);
+        rt.update(|s, _| s.refresh());
+        rt.frame(1.0 / 60.0);
+        assert!(rect(&rt, "inv-r-rune").is_none() && rt.state.snap.last_error.is_none());
+    }
+
+    #[test]
+    fn a_skip_the_server_refuses_brings_the_invite_back() {
+        let (mut rt, server) = held_rt();
+        rt.click("decline-r-rune");
+        server.answer(Some("Cannot leave room: offline"));
+        rt.update(|s, _| s.refresh());
+        rt.frame(1.0 / 60.0);
+        assert!(rect(&rt, "inv-r-rune").is_some());
+        assert_eq!(rt.state.snap.last_error.as_deref(), Some("Cannot leave room: offline"));
+    }
+
+    #[test]
+    fn join_shows_the_room_joining_at_once() {
+        let (mut rt, server) = held_rt();
+        rt.click("accept-r-rune");
+        rt.frame(1.0 / 60.0);
+        assert!(rect(&rt, "inv-r-rune").is_none());
+        assert!(rect(&rt, "pending-r-rune").is_some());
+        server.answer(None);
+        rt.update(|s, _| s.refresh());
+        rt.frame(1.0 / 60.0);
+        assert!(rect(&rt, "pending-r-rune").is_none());
+        assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-rune"));
     }
 }

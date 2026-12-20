@@ -7,6 +7,7 @@ mod session;
 mod sync_views;
 mod verify;
 
+use crate::pending::{self, Pending};
 use crate::{Action, AuthState, Backend, Directory, DirectoryQuery, Media, Preview, Snapshot};
 use anyhow::{Context, Result, ensure};
 use keyring_store::Secrets;
@@ -24,7 +25,7 @@ use matrix_sdk_ui::sync_service::SyncService;
 use session::Session;
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::{
@@ -35,8 +36,12 @@ use tokio::{
 };
 use url::Url;
 
+/// An action and the ticket of the intent it carries, if the UI already shows its result.
+type Sent = (Action, Option<u64>);
+
 pub struct MatrixBackend {
-    actions: mpsc::Sender<Action>,
+    actions: mpsc::Sender<Sent>,
+    pending: Arc<Mutex<Pending>>,
     snapshots: watch::Receiver<Arc<Snapshot>>,
     media: Arc<media::MediaStore>,
     previews: Arc<previews::PreviewStore>,
@@ -67,6 +72,8 @@ impl MatrixBackend {
         let preview_store = previews.clone();
         let (directory, directory_rx) = directory::DirectoryStore::new();
         let directory_store = directory.clone();
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let actor_pending = pending.clone();
         std::thread::Builder::new().name("rixmat-matrix".into()).stack_size(8 * 1024 * 1024).spawn(
             move || {
                 let mut actor = Actor {
@@ -80,11 +87,12 @@ impl MatrixBackend {
                     preview_rx,
                     directory: directory_store,
                     directory_rx,
+                    pending: actor_pending,
                 };
                 runtime.block_on(actor.run());
             },
         )?;
-        Ok(Self { actions, snapshots, media, previews, directory })
+        Ok(Self { actions, pending, snapshots, media, previews, directory })
     }
     pub fn subscribe(&self) -> watch::Receiver<Arc<Snapshot>> {
         self.snapshots.clone()
@@ -93,11 +101,20 @@ impl MatrixBackend {
 
 impl Backend for MatrixBackend {
     fn snapshot(&self) -> Snapshot {
-        self.snapshots.borrow().as_ref().clone()
+        let mut snap = self.snapshots.borrow().as_ref().clone();
+        let mut pending = pending::lock(&self.pending);
+        pending.prune(&snap);
+        pending.overlay(&mut snap);
+        snap
     }
     fn dispatch(&mut self, action: Action) {
-        if self.actions.try_send(action).is_err() {
+        let shown = self.snapshot();
+        let ticket = pending::lock(&self.pending).begin(&action, &shown);
+        if self.actions.try_send((action, ticket)).is_err() {
             tracing::warn!("Matrix action queue full or closed");
+            if let Some(ticket) = ticket {
+                pending::lock(&self.pending).failed(ticket);
+            }
         }
     }
     fn can_dispatch(&self, count: usize) -> bool {
@@ -115,7 +132,8 @@ impl Backend for MatrixBackend {
 }
 
 struct Actor {
-    rx: mpsc::Receiver<Action>,
+    rx: mpsc::Receiver<Sent>,
+    pending: Arc<Mutex<Pending>>,
     tx: watch::Sender<Arc<Snapshot>>,
     on_change: Box<dyn Fn() + Send>,
     dir: Option<PathBuf>,
@@ -128,6 +146,13 @@ struct Actor {
 }
 
 impl Actor {
+    /// An action that arrived while it couldn't run; its change rolls back.
+    fn unsent(&self, ticket: Option<u64>) {
+        if let Some(ticket) = ticket {
+            pending::lock(&self.pending).failed(ticket);
+        }
+    }
+
     fn publish(&self, state: Snapshot) {
         self.tx.send_replace(Arc::new(state));
         (self.on_change)();
@@ -172,15 +197,15 @@ impl Actor {
             let (homeserver, password) = loop {
                 match self.rx.recv().await {
                     None => return,
-                    Some(Action::SignIn { homeserver }) => break (homeserver, None),
-                    Some(Action::SignInPassword { homeserver, username, password }) => {
+                    Some((Action::SignIn { homeserver }, _)) => break (homeserver, None),
+                    Some((Action::SignInPassword { homeserver, username, password }, _)) => {
                         break (homeserver, Some((username, password)));
                     }
-                    Some(Action::SignOut) => {
+                    Some((Action::SignOut, _)) => {
                         next = session::clear(&dir, &*secrets).map(|_| None);
                         continue 'session;
                     }
-                    _ => (),
+                    Some((_, ticket)) => self.unsent(ticket),
                 }
             };
             let start = std::time::Instant::now();
@@ -286,8 +311,14 @@ impl Actor {
             ..Default::default()
         };
         let mut views =
-            sync_views::Views::start(client.clone(), sync.room_list_service(), self.media.clone(), &state)
-                .await;
+            sync_views::Views::start(
+                client.clone(),
+                sync.room_list_service(),
+                self.media.clone(),
+                self.pending.clone(),
+                &state,
+            )
+            .await;
         let signed_out = loop {
             state.verify = verifier.state();
             self.publish(state.clone());
@@ -307,16 +338,17 @@ impl Actor {
                     directory::Request::Landed => (),
                 },
                 action = self.rx.recv() => match action {
-                    Some(Action::SignOut) => break true,
+                    Some((Action::SignOut, _)) => break true,
                     None => break false,
-                    Some(Action::DismissError) => state.last_error = None,
-                    Some(action) if action.is_verification() => verifier.dispatch(action).await,
-                    Some(action) => views.dispatch(action, &mut state).await,
+                    Some((Action::DismissError, _)) => state.last_error = None,
+                    Some((action, _)) if action.is_verification() => verifier.dispatch(action).await,
+                    Some((action, ticket)) => views.dispatch(action, ticket, &mut state).await,
                 }
             }
         };
         drop(views);
         drop(verifier);
+        pending::lock(&self.pending).clear();
         self.media.clear();
         self.previews.clear();
         self.directory.clear();
@@ -394,7 +426,7 @@ fn pick_flow(flows: &[LoginType]) -> Result<Flow> {
 }
 
 async fn interruptible<T>(
-    rx: &mut mpsc::Receiver<Action>,
+    rx: &mut mpsc::Receiver<Sent>,
     login: impl Future<Output = Result<T>>,
 ) -> Result<Option<T>> {
     let login = timeout(Duration::from_secs(600), login);
@@ -402,7 +434,7 @@ async fn interruptible<T>(
     loop {
         tokio::select! {
             biased;
-            action=rx.recv()=>if matches!(action,None|Some(Action::CancelSignIn|Action::SignOut)){return Ok(None)},
+            action=rx.recv()=>if matches!(action,None|Some((Action::CancelSignIn|Action::SignOut,_))){return Ok(None)},
             result=&mut login=>return result.map_err(|_| anyhow::anyhow!("Sign-in expired"))?.map(Some),
         }
     }
@@ -561,7 +593,7 @@ mod tests {
         let (tx, mut rx) = mpsc::channel(1);
         let cancel = async {
             tokio::task::yield_now().await;
-            tx.send(Action::CancelSignIn).await.unwrap()
+            tx.send((Action::CancelSignIn, None)).await.unwrap()
         };
         let (result, ()) = tokio::join!(interruptible(&mut rx, loopback::receive(listener, "state", &["code"])), cancel);
         assert!(result.unwrap().is_none());
