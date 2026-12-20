@@ -547,7 +547,9 @@ mod tests {
     fn held_rt() -> (rune::Runtime<crate::state::AppState>, rixmat_sdk::FakeServer) {
         let (fake, server) = rixmat_sdk::FakeBackend::held();
         let state = crate::state::AppState::new(Box::new(fake));
-        let mut rt = rune::Runtime::new(state, crate::view::view, (1100.0, 720.0), rune::Env::new(true, 2.0));
+        let mut rt = crate::app()
+            .with_state(state)
+            .headless_runtime((1100.0, 720.0), rune::Env::new(true, 2.0));
         rt.frame(0.0);
         (rt, server)
     }
@@ -587,5 +589,20 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(rect(&rt, "pending-r-rune").is_none());
         assert_eq!(rt.state.snap.active_room.as_deref(), Some("r-rune"));
+    }
+
+    #[test]
+    fn leaving_the_open_room_moves_on_at_once_and_a_refusal_brings_it_back() {
+        let (mut rt, server) = held_rt();
+        let room = rt.find("room-r-general").unwrap();
+        right_click(&mut rt, room);
+        pick(&mut rt, "leave-room");
+        rt.click("menu-leave-yes");
+        assert!(rect(&rt, "room-r-general").is_none());
+        assert_ne!(rt.state.snap.active_room.as_deref(), Some("r-general"));
+        server.answer(Some("Cannot leave: offline"));
+        rt.update(|s, _| s.refresh());
+        rt.frame(1.0 / 60.0);
+        assert!(rect(&rt, "room-r-general").is_some());
     }
 }

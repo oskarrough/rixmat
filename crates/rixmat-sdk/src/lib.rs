@@ -896,16 +896,7 @@ impl FakeBackend {
 
 impl Backend for FakeBackend {
     fn snapshot(&self) -> Snapshot {
-        let mut state = self.state.clone();
-        if let Some(room) = &state.active_room {
-            state.details = self.details.get(room).cloned().unwrap_or_else(rooms::empty_room);
-            state.popout_details.clone_from(&self.details);
-        }
-        if state.debug_inspector {
-            for m in &mut state.messages {
-                m.raw_json = Some(fake_event_json(m));
-            }
-        }
+        let mut state = self.server_view();
         self.pending.overlay(&mut state);
         state
     }
@@ -954,7 +945,7 @@ impl Backend for FakeBackend {
             }
         }
         self.apply(action);
-        self.pending.prune(&self.state);
+        self.pending.prune(&self.server_view());
     }
 
     fn catch_up(&mut self) {
@@ -975,11 +966,26 @@ impl Backend for FakeBackend {
                 }
             }
         }
-        self.pending.prune(&self.state);
+        self.pending.prune(&self.server_view());
     }
 }
 
 impl FakeBackend {
+    /// What the fake server itself holds, before any pending intent.
+    fn server_view(&self) -> Snapshot {
+        let mut state = self.state.clone();
+        if let Some(room) = &state.active_room {
+            state.details = self.details.get(room).cloned().unwrap_or_else(rooms::empty_room);
+            state.popout_details.clone_from(&self.details);
+        }
+        if state.debug_inspector {
+            for m in &mut state.messages {
+                m.raw_json = Some(fake_event_json(m));
+            }
+        }
+        state
+    }
+
     /// What the fake server does with an action, at once.
     fn apply(&mut self, action: Action) {
         match action {

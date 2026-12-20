@@ -186,7 +186,7 @@ pub(super) fn leave_confirm(room: &str, source: &str, t: Colors) -> El {
         .child(button(&format!("{source}-leave-yes"), "Yes", Look::Danger, t).on_press(
             move |s: &mut AppState| {
                 cancel(s);
-                s.dispatch(Action::LeaveRoom(room.clone()));
+                s.leave(room.clone());
             },
         ))
         .child(button(&format!("{source}-leave-cancel"), "Cancel", Look::Default, t).on_press(cancel))

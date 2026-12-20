@@ -45,7 +45,8 @@ impl Snapshot {
         self.room_details(room).is_some_and(|d| d.pins.iter().any(|pin| pin == id))
     }
 
-    pub(crate) fn neighbour(&self, id: &str) -> Option<String> {
+    /// The visible room after `id`, or before it when it is last.
+    pub fn neighbour(&self, id: &str) -> Option<String> {
         let rooms = self.visible_rooms();
         let i = rooms.iter().position(|r| r.id == id);
         let next = match i {

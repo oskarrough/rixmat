@@ -298,6 +298,16 @@ impl AppState {
         self.dispatch(Action::SelectRoom(room_id));
     }
 
+    /// Leaves `room_id`, stepping to its neighbour first if it is open, so nothing waits on the server.
+    pub(crate) fn leave(&mut self, room_id: String) {
+        if self.snap.active_room.as_ref() == Some(&room_id)
+            && let Some(next) = self.snap.neighbour(&room_id)
+        {
+            self.open_room(next);
+        }
+        self.dispatch(Action::LeaveRoom(room_id));
+    }
+
     pub(crate) fn react(&mut self, event_id: String, key: &str) {
         let Some(m) = self.snap.messages.iter().find(|m| m.id == event_id && m.acknowledged()) else {
             return;
