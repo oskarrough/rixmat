@@ -118,7 +118,10 @@ mod tests {
 
     #[test]
     fn typing_strip_is_always_reserved_and_never_covers_the_feed() {
-        let quiet = rt();
+        let mut state = AppState::default();
+        state.dispatch(rixmat_sdk::Action::OpenThread(None));
+        let mut quiet = Runtime::new(state, view, (1100.0, 720.0), Env::new(true, 2.0));
+        quiet.frame(0.0);
         let composer = rect(&quiet, "composer-frame").unwrap();
         let feed = rect(&quiet, "feed-scroll").unwrap();
         let strip = rect(&quiet, "composer-typing").unwrap();
